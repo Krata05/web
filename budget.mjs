@@ -49,3 +49,10 @@ export function deleteBudgetEntry(id, data) {
   }
   return { ok: true };
 }
+
+export function markBudgetPaid(id, data) {
+  const result = run(`UPDATE budget_entries SET paymentStatus = 'paid', actual = COALESCE(actual, planned),
+    version = version + 1 WHERE id = ? AND version = ?`, id, version(data.version));
+  if (!result.changes) fail(409, 'Položka se mezitím změnila nebo byla smazána. Otevřete přehled znovu.');
+  return { id };
+}

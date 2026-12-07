@@ -378,8 +378,9 @@ select { appearance: none; padding-right: 31px; background-image: url("data:imag
 .divider { display: flex; align-items: center; gap: 10px; margin: 15px 0; color: var(--muted); font-size: .875rem; }
 .divider::before, .divider::after { content: ""; height: 1px; background: var(--line); flex: 1; }
 /* Dialogy, checklisty, přílohy a oznámení */
-#dialog { width: min(615px, calc(100% - 24px)); max-height: calc(100dvh - 24px); padding: 0; border: 1px solid var(--line); border-radius: 16px; color: #242136; box-shadow: 0 25px 100px #19112843; }
-#dialog::backdrop { background: #2016318c; }
+#dialog, #confirmation { width: min(615px, calc(100% - 24px)); max-height: calc(100dvh - 24px); padding: 0; border: 1px solid var(--line); border-radius: 16px; color: #242136; box-shadow: 0 25px 100px #19112843; }
+#confirmation { width: min(440px, calc(100% - 24px)); }
+#dialog::backdrop, #confirmation::backdrop { background: #2016318c; }
 .dialog-head { position: sticky; top: 0; z-index: 2; display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 13px 18px; border-bottom: 1px solid var(--line); background: white; }
 .dialog-head h2 { margin: 0; overflow-wrap: anywhere; }
 .dialog-body { padding: 16px 18px; }
@@ -490,3 +491,34 @@ td > .checklist-summary:empty { display: none; }
 @media (max-width: 400px) {
   .fields-row, .task-detail .details-grid { grid-template-columns: minmax(0, 1fr); }
 }
+
+.task-counters, .task-counter { display: inline-flex; align-items: center; gap: .3rem; }
+.task-counters:empty { display: none; }
+.task-counter { padding: .15rem .4rem; border-radius: .4rem; background: #f0eef9; color: #514572; font-size: .75rem; }
+.task-counter svg { width: .9rem; height: .9rem; }
+.event-countdown { font-weight: 700; }
+.overdue-panel { margin-top: 1.25rem; border-color: #efb4b6; }
+.overdue-panel h2, .member-delete-warning { color: #972b39; }
+.team-deadline { display: flex; justify-content: space-between; gap: .75rem; padding: .75rem 1rem; border-top: 1px solid var(--line); }
+.team-deadline time { white-space: nowrap; }
+.role-preview-banner { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: .5rem; padding: .65rem 1.25rem; background: #eee8ff; color: #48326d; }
+.role-editor-head { flex-wrap: wrap; }
+.role-editor-head [data-action="start-role-preview"] { margin-left: auto; }
+.role-advanced > summary { cursor: pointer; }
+.search-group { margin-top: 1rem; }
+.search-group h3 { margin: 0 0 .4rem; }
+.search-result { display: grid; width: 100%; gap: .2rem; padding: .65rem; text-align: left; border: 0; border-radius: .45rem; color: inherit; background: transparent; cursor: pointer; }
+.search-result:hover, .search-result:focus-visible { background: #f0eef9; }
+.search-result small { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+:where(tr, li)[tabindex="-1"]:focus { outline: 2px solid #735bb7; outline-offset: -2px; }
+.comment-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.comment [hidden], #invitation-fallback[hidden] { display: none; }
+
+.poll-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr)); gap: 1rem; }
+.poll-card { padding: clamp(14px, 3vw, 22px); }
+.poll-card h2, .poll-description { overflow-wrap: anywhere; }
+.poll-description { white-space: pre-wrap; }
+#dialog:has(.google-form-frame) { width: min(840px, calc(100% - 24px)); }
+.google-form-header { display: flex; align-items: center; gap: .55rem 1rem; flex-wrap: wrap; margin-bottom: .75rem; }
+.google-form-header p { margin: 0; }
+.google-form-frame { display: block; width: 100%; height: 66dvh; border: 1px solid var(--line); border-radius: .6rem; }

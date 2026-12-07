@@ -1,11 +1,12 @@
-import { changePassword, currentUser, getToken, issueMemberPassword, login, revokeAccount, signIn, signOut } from './accounts.mjs';
+import { activeMember, changePassword, currentUser, getToken, issueMemberPassword, login, revokeAccount, signIn, signOut } from './accounts.mjs';
 import { beginOneDrive, handleAttachments, oneDriveCallback, storageStatus } from './attachments.mjs';
-import { deleteBudgetEntry, readBudget, saveBudgetEntry, saveBudgetLimit } from './budget.mjs';
+import { deleteBudgetEntry, markBudgetPaid, readBudget, saveBudgetEntry, saveBudgetLimit } from './budget.mjs';
 import { calendarSubscriber, canExportCalendar, createCalendarSubscription, hasCalendarSubscription,
   revokeCalendarSubscription, sendCalendar } from './calendar.mjs';
 import { demo, origin } from './config.mjs';
 import { all, get, run } from './database.mjs';
 import { body, fail } from './http.mjs';
+import { readPolls, removePoll, resolveFormLink, savePoll } from './polls.mjs';
 import { canChangeTaskStatus, canContribute, canDeleteTask, canManageTeam, changeMemberRole, deleteMember, deleteRole, field, option,
   saveEvent, saveManagedTeam, saveMember, saveRole, saveTask, statuses, taskAccess, taskFiles, workspace } from './workspace.mjs';
 
@@ -14,11 +15,11 @@ function checklist(taskId, permissions) {
     canContribute: Object.values(permissions).every(Boolean), ...permissions };
 }
 
-async function handleChecklist(req, token, taskId, itemId) {
+async function handleChecklist(req, token, taskId, itemId, previewMember) {
   const method = req.method;
   const data = ['POST', 'PATCH'].includes(method) ? await body(req) : null;
-  const user = currentUser(token);
-  if (!user || user.mustChange) fail(401, 'Přihlaste se.');
+  const user = previewMember || currentUser(token);
+  if (!user || (!previewMember && user.mustChange)) fail(401, 'Přihlaste se.');
   const access = taskAccess(taskId, user);
   if (!access) fail(404, 'Úkol není dostupný.');
   if (!user.access.checklists) fail(403, 'Tato role nemá přístup k checklistům.');
@@ -52,6 +53,34 @@ async function handleChecklist(req, token, taskId, itemId) {
   return checklist(taskId, permissions);
 }
 
+function readWorkspace(user) {
+  return { ...workspace(user, storageStatus()), ...(user.access.budget ? { budget: readBudget() } : {}),
+    ...(user.access.polls ? { polls: readPolls(user) } : {}),
+    calendarSubscribed: canExportCalendar(user) && hasCalendarSubscription(user.id) };
+}
+
+function readComments(id, user) {
+  if (!user.access.comments) fail(403, 'Tato role nemá přístup ke komentářům.');
+  return all(`SELECT comments.id, body, created, name, member_id = ? AS ownComment, (member_id = ? OR ? = 'admin') AS canEdit
+    FROM comments JOIN members ON members.id = member_id WHERE task_id = ? ORDER BY comments.id`, user.id, user.id, user.role, id);
+}
+
+function memberPreview(req, res, path, actor, token) {
+  if (actor.role !== 'admin' || !actor.isFounder) fail(403, 'Pohled konkrétního člena může otevřít pouze zakladatel.');
+  if (req.method !== 'GET') fail(405, 'Náhled člena je pouze pro čtení.');
+  const route = /^\/api\/member-preview\/([1-9]\d{0,14})\/(workspace|files|tasks\/([1-9]\d{0,14})\/(checklist|comments|attachments))$/.exec(path);
+  if (!route) fail(404, 'Tento náhled není dostupný.');
+  const member = activeMember(Number(route[1]));
+  if (!member) fail(404, 'Aktivní člen už není dostupný.');
+  if (route[2] === 'workspace') return readWorkspace(member);
+  if (route[2] === 'files') return taskFiles(member);
+  const id = Number(route[3]);
+  if (route[4] === 'checklist') return handleChecklist(req, token, id, 0, member);
+  if (route[4] === 'attachments') return handleAttachments(req, res, token, member, id);
+  if (!taskAccess(id, member)) fail(404, 'Úkol není dostupný.');
+  return readComments(id, member);
+}
+
 // Vstup do API kontroluje původ požadavku, relaci a oprávnění k záznamu.
 export async function api(req, res, url) {
   const path = url.pathname;
@@ -76,9 +105,21 @@ export async function api(req, res, url) {
   if (path === '/api/logout' && method === 'POST') return signOut(res, token);
   if (path === '/api/password' && method === 'POST') return changePassword(res, token, user, await body(req));
   if (user.mustChange) fail(403, 'Nejprve si změňte dočasné heslo.');
-  if (path === '/api/workspace' && method === 'GET') {
-    return { ...workspace(user, storageStatus()), ...(user.access.budget ? { budget: readBudget() } : {}),
-      calendarSubscribed: canExportCalendar(user) && hasCalendarSubscription(user.id) };
+  if (path.startsWith('/api/member-preview/')) return memberPreview(req, res, path, user, token);
+  if (path === '/api/workspace' && method === 'GET') return readWorkspace(user);
+  const pollRoute = /^\/api\/polls(?:\/([1-9]\d{0,14}))?$/.exec(path);
+  if (pollRoute && (pollRoute[1] ? ['PUT', 'DELETE'].includes(method) : method === 'POST')) {
+    if (!user.access.polls) fail(403, 'Tato role nemá přístup k anketám.');
+    const id = Number(pollRoute[1] || 0);
+    if (id ? !user.access.managePolls && !user.access.createPolls : !user.access.createPolls) {
+      fail(403, 'Tato role nemůže spravovat formuláře.');
+    }
+    const data = await body(req);
+    const link = method === 'DELETE' ? null : await resolveFormLink(data.url);
+    const actor = currentUser(token);
+    if (!actor || actor.mustChange) fail(401, 'Přihlaste se.');
+    if (!actor.access.polls) fail(403, 'Tato role nemá přístup k anketám.');
+    return method === 'DELETE' ? removePoll(id, actor, data.version) : savePoll(data, id, link, actor);
   }
   if (path === '/api/calendar/export' && method === 'GET') return sendCalendar(req, res, user, true);
   if (path === '/api/calendar/subscription' && method === 'DELETE') return revokeCalendarSubscription(user.id);
@@ -97,9 +138,10 @@ export async function api(req, res, url) {
   if (budgetEntry || path === '/api/budget/limit') {
     const id = Number(budgetEntry?.[1] || 0);
     const limit = path === '/api/budget/limit' && method === 'PUT';
+    const marksPaid = budgetEntry && id && method === 'PATCH';
     const savesEntry = budgetEntry && ((!id && method === 'POST') || (id && method === 'PUT'));
     const deletesEntry = budgetEntry && id && method === 'DELETE';
-    if (!limit && !savesEntry && !deletesEntry) fail(404, 'Tato stránka neexistuje.');
+    if (!limit && !savesEntry && !deletesEntry && !marksPaid) fail(404, 'Tato stránka neexistuje.');
     const permission = limit ? 'setBudgetLimit' : deletesEntry ? 'deleteBudget' : id ? 'editBudget' : 'createBudget';
     if (!user.access.budget || !user.access[permission]) fail(403, 'Tato role nemá oprávnění k této změně rozpočtu.');
     const data = await body(req);
@@ -107,6 +149,10 @@ export async function api(req, res, url) {
     if (!fresh?.access.budget || !fresh.access[permission] || fresh.mustChange) fail(403, 'Tato role nemá oprávnění k této změně rozpočtu.');
     if (limit) return saveBudgetLimit(data);
     if (deletesEntry) return deleteBudgetEntry(id, data);
+    if (marksPaid) {
+      if (data.paymentStatus !== 'paid') fail(400, 'Vyberte stav Zaplaceno.');
+      return markBudgetPaid(id, data);
+    }
     return saveBudgetEntry(data, id);
   }
   if (path === '/api/files' && method === 'GET') return taskFiles(user);
@@ -118,6 +164,23 @@ export async function api(req, res, url) {
   if (attachmentRoute) return handleAttachments(req, res, token, user, Number(attachmentRoute[1]), attachmentRoute[2]);
   const checklistRoute = /^\/api\/tasks\/([1-9]\d{0,14})\/checklist(?:\/([1-9]\d{0,14}))?$/.exec(path);
   if (checklistRoute) return handleChecklist(req, token, Number(checklistRoute[1]), Number(checklistRoute[2] || 0));
+  const commentRoute = /^\/api\/tasks\/([1-9]\d{0,14})\/comments\/([1-9]\d{0,14})$/.exec(path);
+  if (commentRoute && ['PATCH', 'DELETE'].includes(method)) {
+    const data = method === 'PATCH' ? await body(req) : null;
+    const actor = currentUser(token);
+    if (!actor || actor.mustChange) fail(401, 'Přihlaste se.');
+    if (!taskAccess(Number(commentRoute[1]), actor)) fail(404, 'Úkol není dostupný.');
+    if (!actor.access.comments) fail(403, 'Tato role nemá přístup ke komentářům.');
+    const taskId = Number(commentRoute[1]);
+    const commentId = Number(commentRoute[2]);
+    const comment = get('SELECT member_id FROM comments WHERE id = ? AND task_id = ?', commentId, taskId);
+    if (!comment) fail(404, 'Komentář už není dostupný.');
+    if (actor.role !== 'admin' && comment.member_id !== actor.id) fail(403, 'Tento komentář nemůžete upravit ani smazat.');
+    if (method === 'PATCH') run('UPDATE comments SET body = ? WHERE id = ? AND task_id = ?',
+      field(data.body, 3000, 'Komentář', true), commentId, taskId);
+    else run('DELETE FROM comments WHERE id = ? AND task_id = ?', commentId, taskId);
+    return { ok: true };
+  }
   const roleRoute = /^\/api\/roles(?:\/(admin|member|role-[a-f0-9]{24}))?$/.exec(path);
   if (roleRoute && ((!roleRoute[1] && method === 'POST') ||
       (roleRoute[1] && ['PUT', 'DELETE'].includes(method)))) {
@@ -146,10 +209,7 @@ export async function api(req, res, url) {
       run('UPDATE tasks SET status = ? WHERE id = ?', option(data.status, statuses, 'Stav'), id);
       return { id };
     }
-    if (action === 'comments' && method === 'GET') {
-      if (!user.access.comments) fail(403, 'Tato role nemá přístup ke komentářům.');
-      return all('SELECT comments.id, body, created, name FROM comments JOIN members ON members.id = member_id WHERE task_id = ? ORDER BY comments.id', id);
-    }
+    if (action === 'comments' && method === 'GET') return readComments(id, user);
     if (action === 'comments' && method === 'POST') {
       if (!user.access.comments || !canContribute(user, access, 'postComments')) {
         fail(403, 'Komentář může přidat správce nebo řešitel s příslušným oprávněním.');

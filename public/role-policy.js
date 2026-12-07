@@ -8,6 +8,7 @@ const dependencies = {
   files: ['tasks'], fileOverview: ['files'], downloadFiles: ['files'], uploadFiles: ['files'],
   removeOwnFiles: ['files'], removeOtherFiles: ['files'],
   createBudget: ['budget'], editBudget: ['budget'], deleteBudget: ['budget'], setBudgetLimit: ['budget'],
+  createPolls: ['polls'], managePolls: ['polls'],
   editGroupMembers: ['directory']
 };
 const groupRights = ['createGroups', 'editGroups', 'editGroupMembers', 'deleteGroups'];

@@ -1,19 +1,41 @@
 import { avatar, button, colorPicker, empty, esc, icon, input, memberCount, rolePermissionSections, select, taskScopes, teamScopes } from './ui.js';
 
 const tabs = { appearance: 'Vzhled', permissions: 'Oprávnění', members: 'Členové' };
+export const accessLevels = {
+  checklist: { title: 'Checklisty', labels: ['Skryté', 'Jen čtení', 'Odškrtávání a přidávání', 'Plná správa včetně mazání'],
+    grants: [[], ['checklists'], ['completeChecklist', 'addChecklist'], ['editChecklist', 'deleteChecklist']] },
+  comment: { title: 'Komentáře', labels: ['Skryté', 'Jen čtení', 'Čtení a psaní'],
+    grants: [[], ['comments'], ['postComments']] },
+  budget: { title: 'Rozpočet', labels: ['Skrytý', 'Jen čtení', 'Přidávání a úpravy', 'Plná správa včetně mazání a limitu'],
+    grants: [[], ['budget'], ['createBudget', 'editBudget'], ['deleteBudget', 'setBudgetLimit']] },
+  file: { title: 'Soubory', labels: ['Skryté', 'Zobrazení a stahování', 'Nahrávání a mazání vlastních', 'Plná správa včetně mazání cizích'],
+    grants: [[], ['files', 'fileOverview', 'downloadFiles'], ['uploadFiles', 'removeOwnFiles'], ['removeOtherFiles']] }
+};
+const tierKeys = new Set(Object.values(accessLevels).flatMap(({ grants }) => grants.flat()));
+
+export function selectedAccessLevel(role, { grants }) {
+  return String(grants.findIndex((_, index) => grants.every((keys, group) =>
+    keys.every(key => Boolean(role[key]) === (group <= index)))));
+}
+
+function accessLevelFields(role) {
+  return `<div class="role-scopes">${Object.entries(accessLevels).map(([id, level]) =>
+    select(`access-${id}`, level.title, { ...Object.fromEntries(level.labels.map((label, index) => [index, label])),
+      ...(selectedAccessLevel(role, level) === '-1' ? { '-1': 'Vlastní nastavení' } : {}) }, selectedAccessLevel(role, level))).join('')}</div>`;
+}
 const normalized = value => String(value ?? '').normalize('NFD').replace(/\p{M}/gu, '').toLocaleLowerCase('cs').trim();
 const calendarAccess = ['overview', 'calendar', 'showTaskDeadlines', 'showTaskSchedule', 'viewDirectTasks', 'viewTeamTasks'];
-const workAccess = [...calendarAccess, 'tasks', 'changeStatus', 'checklists', 'completeChecklist', 'comments', 'postComments',
+const workAccess = [...calendarAccess, 'tasks', 'changeStatus', 'checklists', 'completeChecklist', 'comments', 'postComments', 'polls',
   'files', 'fileOverview', 'downloadFiles', 'uploadFiles', 'removeOwnFiles'];
 export const rolePresets = {
   coordinator: { name: 'Koordinátor', color: 'indigo', taskScope: 'all', teamScope: 'all',
     enabled: [...workAccess, 'directory', 'createGroupTasks', 'editOwnGroupTasks', 'editTaskDates', 'editTaskPriority',
-      'setTaskOwner', 'reassignGroupTasks', 'editGroups', 'editGroupMembers', 'addChecklist', 'editChecklist'] },
+      'setTaskOwner', 'reassignGroupTasks', 'editGroups', 'editGroupMembers', 'addChecklist', 'editChecklist', 'createPolls', 'managePolls'] },
   treasurer: { name: 'Pokladník', color: 'teal', taskScope: 'assigned', teamScope: 'related',
-    enabled: [...calendarAccess, 'tasks', 'budget', 'createBudget', 'editBudget', 'setBudgetLimit'] },
+    enabled: [...calendarAccess, 'tasks', 'budget', 'createBudget', 'editBudget', 'setBudgetLimit', 'polls'] },
   member: { name: 'Běžný člen', color: 'blue', taskScope: 'assigned', teamScope: 'related', enabled: workAccess },
   observer: { name: 'Pozorovatel', color: 'slate', taskScope: 'assigned', teamScope: 'related',
-    enabled: [...calendarAccess, 'tasks', 'checklists', 'comments'] }
+    enabled: [...calendarAccess, 'tasks', 'checklists', 'comments', 'polls'] }
 };
 
 function search(id, label, query) {
@@ -45,12 +67,18 @@ export function rolePermissions(role, query, openSections) {
       <fieldset class="role-controls" aria-label="${title}"><p class="muted">${hint}</p>
         <div class="role-bulk">${button('Povolit vše', 'toggle-role-section', '', 'quiet', `data-section="${index}" data-enable="1" aria-label="Povolit vše v kategorii ${title}"`)}
           ${button('Zrušit vše', 'toggle-role-section', '', 'quiet', `data-section="${index}" aria-label="Zrušit vše v kategorii ${title}"`)}</div>
-        ${matching.map(([key, label]) => `<label class="role-permission-row" for="role-${key}"><span>${label}</span>
-          <input type="checkbox" class="role-switch" role="switch" id="role-${key}" name="${key}" ${role[key] ? 'checked' : ''}></label>`).join('')}
+        ${matching.filter(([key]) => !tierKeys.has(key) || term).map(([key, label]) => permissionSwitch(key, label, role)).join('')}
+        ${!term && matching.some(([key]) => tierKeys.has(key)) ? `<details class="role-advanced"><summary>Jednotlivá oprávnění</summary>
+          ${matching.filter(([key]) => tierKeys.has(key)).map(([key, label]) => permissionSwitch(key, label, role)).join('')}</details>` : ''}
       </fieldset>
     </details>`;
   }).join('');
   return content || '<p class="muted role-list-empty">Žádné odpovídající oprávnění.</p>';
+}
+
+function permissionSwitch(key, label, role) {
+  return `<label class="role-permission-row" for="role-${key}"><span>${label}</span>
+    <input type="checkbox" class="role-switch" role="switch" id="role-${key}" name="${key}" ${role[key] ? 'checked' : ''}></label>`;
 }
 
 export function roleMembers(data, role, query) {
@@ -111,6 +139,7 @@ export function rolePage(data, role, editor, visibleSections) {
   const permissionPanel = `<div class="role-scopes">
     ${select('taskScope', 'Rozsah úkolů a kalendáře', taskScopes, role.taskScope)}
     ${select('teamScope', 'Viditelnost skupin', teamScopes, role.teamScope)}</div>
+    <h3>Úrovně přístupu</h3>${accessLevelFields(role)}
     ${search('role-permission-search', 'Hledat oprávnění', editor.permissionQuery)}
     <div id="role-permission-results">${rolePermissions(role, editor.permissionQuery, editor.openSections)}</div>`;
   const appearancePanel = `
@@ -137,7 +166,8 @@ export function rolePage(data, role, editor, visibleSections) {
     </aside>
     <section class="panel role-editor" aria-labelledby="role-editor-title">
       <header class="role-editor-head"><span class="role-emblem ${esc(role.color || 'violet')}" id="role-editor-color">${icon('key')}</span>
-        <div><h2 id="role-editor-title" tabindex="-1">${esc(title)}</h2><p class="muted">${role.id ? memberCount(count) : 'Nová role týmu'}</p></div></header>
+        <div><h2 id="role-editor-title" tabindex="-1">${esc(title)}</h2><p class="muted">${role.id ? memberCount(count) : 'Nová role týmu'}</p></div>
+        ${button('Vyzkoušet pohled této role', 'start-role-preview', '', 'quiet')}</header>
       <nav class="role-tabs" aria-label="Nastavení vybrané role">
         ${Object.entries(tabs).map(([id, label]) => button(label, 'role-tab', '', '', `id="role-tab-${id}" data-tab="${id}" aria-pressed="${editor.tab === id}"`)).join('')}
       </nav>

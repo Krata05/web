@@ -1,6 +1,9 @@
-import { budgetPage, budgetTable, calendar, eventSettingsPage, filePage, fileTable, memberPage, storagePage, teamPage } from './pages.js';
-import { roleList, roleMembers, rolePage, rolePermissions, rolePresets, rolePreview, roleSummary } from './roles.js';
+import { request } from './api.js';
+import { budgetPage, budgetTable, calendar, eventSettingsPage, filePage, fileTable, filteredBudget, memberPage, storagePage, teamPage } from './pages.js';
+import { editPollForm, embeddedPoll, pollsPage } from './polls.js';
+import { accessLevels, roleList, roleMembers, rolePage, rolePermissions, rolePresets, rolePreview, roleSummary, selectedAccessLevel } from './roles.js';
 import { toggleRolePermissions, validRolePermissions } from './role-policy.js';
+import { projectWorkspace } from './role-view.js';
 import { appPath, appRoute } from './routes.js';
 import { avatar, badge, budgetDirections, button, colorPicker, editForm, empty, esc, eventThemes, fileLink, fileSize, formatMoney,
   icon, input, localDate, logo, paymentStatuses,
@@ -9,6 +12,7 @@ import { avatar, badge, budgetDirections, button, colorPicker, editForm, empty, 
 
 const app = document.querySelector('#app');
 const dialog = document.querySelector('#dialog');
+const confirmation = document.querySelector('#confirmation');
 const toast = document.querySelector('#toast');
 let month = makeMonth(localDate(today()));
 let user;
@@ -34,6 +38,9 @@ const isAdmin = () => user?.role === 'admin';
 const item = (collection, id) => data[collection].find(record => record.id === id);
 const canCreateTasks = () => isAdmin() || (user.access.createGroupTasks && data.taskCreationTeams.length > 0);
 let taskFiles = [];
+let searchFiles = [];
+let rolePreviewState;
+const initialForms = new WeakMap();
 const rolePermissionKeys = rolePermissionSections.flatMap(({ fields }) => Object.keys(fields));
 const roleFields = new Set(['name', 'color', 'taskScope', 'teamScope', ...rolePermissionKeys]);
 let roleEditor = newRoleEditor();
@@ -64,32 +71,25 @@ function canSee(section, member = user) {
 }
 
 async function api(path, method = 'GET', payload, signal) {
+  if (rolePreviewState && method !== 'GET') throw new Error('Změny lze ukládat po ukončení náhledu.');
   if (method !== 'GET') backgroundRefresh?.abort();
-  const headers = method === 'GET' ? {} : { 'X-Maturak-Request': '1' };
-  const file = payload instanceof File;
-  if (file) {
-    headers['Content-Type'] = 'application/octet-stream';
-    headers['X-Maturak-Filename'] = encodeURIComponent(payload.name);
-  } else if (payload !== undefined) headers['Content-Type'] = 'application/json';
-  let response;
   try {
-    response = await fetch(`/api${path}`, { method, headers, body: file ? payload : JSON.stringify(payload), signal });
-  } catch {
-    throw new Error('Spojení se serverem se přerušilo. Zkuste to znovu.');
-  }
-  const result = await response.json();
-  signal?.throwIfAborted();
-  if (!response.ok) {
-    if (response.status === 401 && user && path !== '/login') {
+    const memberId = rolePreviewState?.memberId;
+    const requestPath = memberId ? `/member-preview/${memberId}${path}` : path;
+    const result = await request(requestPath, method, payload, signal);
+    if (rolePreviewState && !memberId && path === '/files') return result.filter(file => item('tasks', file.taskId));
+    return result;
+  } catch (error) {
+    if (error.status === 401 && user && path !== '/login') {
+      rolePreviewState = null;
       user = null;
       roleEditor = newRoleEditor();
       if (dialog.open) dialog.close();
       render();
       notify('Platnost přihlášení vypršela.');
     }
-    throw Object.assign(new Error(result.error), { status: response.status });
+    throw error;
   }
-  return result;
 }
 
 function notify(message) {
@@ -100,7 +100,7 @@ function notify(message) {
 }
 
 async function choosePage(next) {
-  if (page === 'roles' && next !== 'roles' && !leaveRoleEditor()) return false;
+  if (!rolePreviewState && page === 'roles' && next !== 'roles' && !await leaveRoleEditor()) return false;
   await pullWorkspace();
   if (!Object.hasOwn(pages, next) || !canSee(next)) {
     render();
@@ -141,6 +141,7 @@ async function showLocation() {
 }
 
 async function pullWorkspace() {
+  if (rolePreviewState) return;
   // Server posílá s přehledem také aktuální oprávnění přihlášeného člena.
   backgroundRefresh?.abort();
   const workspace = await api('/workspace');
@@ -224,13 +225,17 @@ function render(updateOnly = false) {
       <nav aria-label="Hlavní navigace">${nav}</nav>
       <div class="sidebar-footer">
         <button type="button" class="profile" data-action="profile" aria-label="Nastavení účtu">
-          ${avatar(user, 'avatar violet')}<span><strong>${esc(user.name)}</strong><small>${esc(user.access.name)}</small></span>${icon('right')}
+          ${avatar(user, 'avatar violet')}<span><strong>${esc(user.name)}</strong><small>${esc(user.isFounder ? 'Zakladatel' : user.access.name)}</small></span>${icon('right')}
         </button>
       </div>
     </aside>
     <div class="main">
       <header class="topbar"><div class="breadcrumb">${button('', 'menu', 'menu', 'icon-button mobile-menu', 'aria-label="Otevřít navigaci"')}<span>${esc(event.name)}</span>${icon('right')}<strong>${pages[page] || 'Můj prostor'}</strong></div>
-      <div class="top-actions">${demo ? '<span class="demo-label">Ukázková data</span>' : ''}${canCreateTasks() ? button('Nový úkol', 'new-task', 'plus', 'primary') : ''}</div></header>
+      <div class="top-actions">${button('Hledat', 'global-search', 'search', 'quiet global-search-button', 'title="Hledat v Maturáku (Ctrl+K / Cmd+K)" aria-keyshortcuts="Control+k Meta+k"')}${demo ? '<span class="demo-label">Ukázková data</span>' : ''}${canCreateTasks() ? button('Nový úkol', 'new-task', 'plus', 'primary') : ''}</div></header>
+      ${rolePreviewState ? `<div class="role-preview-banner" role="status"><strong>${rolePreviewState.memberId ?
+        `Náhled člena: ${esc(user.name)} · ${esc(user.access.name)}` : `Režim náhledu: Prohlížíš aplikaci jako role ${esc(user.access.name || 'Nová role')}`}</strong>
+        ${rolePreviewState.memberId ? '<span>Pohled po přihlášení. Změny se neukládají.</span>' : ''}
+        ${button('Ukončit náhled', 'stop-role-preview', 'close', 'quiet')}</div>` : ''}
       <main class="content" id="main-content"><h1 id="page-title" tabindex="-1">${page === 'overview' ? 'Přehled plesu' : pages[page] || 'Můj prostor'}</h1>
         <div id="page-view">${renderPage()}</div>
       </main>
@@ -260,11 +265,12 @@ function renderPage() {
   switch (page) {
     case 'overview': return overview();
     case 'tasks': return taskPage();
-    case 'calendar': return calendar(month, calendarDay, data.calendarTasks, canSee('tasks'), data.event, user.access.calendarExport);
+    case 'calendar': return calendar(month, calendarDay, data.calendarTasks, canSee('tasks'), data.event, user.access.calendarExport && !rolePreviewState);
+    case 'polls': return pollsPage(data.polls, user.access);
     case 'budget': return budgetPage(data.budget, user.access, budgetDirection, query, budgetPaymentStatus);
     case 'teams': return teamPage(data, isAdmin(), canSee('tasks'));
-    case 'files': return filePage(taskFiles, query, user.access.downloadFiles);
-    case 'members': return memberPage(data, user, isAdmin());
+    case 'files': return filePage(taskFiles, query, user.access.downloadFiles && !rolePreviewState);
+    case 'members': return memberPage(data, user, isAdmin(), !rolePreviewState && Boolean(user.isFounder));
     case 'roles': {
       const role = selectedRole();
       return rolePage(data, role, roleEditor, roleVisibleSections(role));
@@ -304,11 +310,18 @@ function taskAuthor(task) {
   return esc(author?.name || 'Nezaznamenáno');
 }
 
+function taskCounters(task) {
+  return `<span class="task-counters" data-task-counters="${task.id}">${[
+    [task.commentCount, 'message', 'Komentáře'], [task.attachmentCount, 'file', 'Přílohy']
+  ].filter(([count]) => count > 0).map(([count, symbol, label]) =>
+    `<span class="task-counter" title="${label}: ${count}" aria-label="${label}: ${count}">${icon(symbol)}${count}</span>`).join('')}</span>`;
+}
+
 function taskRow(task) {
   const late = task.due && task.status !== 'done' && task.due < today();
   return `<tr><td>${taskLink(task)}
     ${task.created_by ? `<small class="task-author">Zadal/a ${taskAuthor(task)}</small>` : ''}
-    <span class="checklist-summary" data-checklist-summary="${task.id}">${checklistSummary(task.checklist)}</span></td>
+    <span class="checklist-summary" data-checklist-summary="${task.id}">${checklistSummary(task.checklist)}</span>${taskCounters(task)}</td>
     <td>${badge(task.status)}</td><td>${task.owner_id ? `<div class="table-owner" title="Hlavní odpovědná osoba">${taskOwner(task, true)}</div>` : ''}${assignments(task)}</td>
     <td><span class="row-date ${late ? 'late' : ''}">${task.due ? icon('calendar') + shortDate(task.due) : '—'}</span></td></tr>`;
 }
@@ -323,7 +336,14 @@ function overview() {
   const open = tasks.filter(task => task.status !== 'done');
   const done = tasks.length - open.length;
   const progress = tasks.length ? Math.round(done / tasks.length * 100) : 0;
-  const nearest = open.filter(task => task.due).slice(0, 4);
+  const date = today();
+  const nearest = open.filter(task => task.due).sort((a, b) => a.due.localeCompare(b.due));
+  const overdue = nearest.filter(task => task.due < date);
+  const own = open.filter(task => task.directlyAssignedToMe)
+    .sort((a, b) => (a.due || '9999').localeCompare(b.due || '9999')).slice(0, 4);
+  const days = event.date ? (Date.parse(event.date) - Date.parse(date)) / 86_400_000 : NaN;
+  const dayWord = { one: 'den', few: 'dny', other: 'dní' }[new Intl.PluralRules('cs').select(days)];
+  const countdown = days > 0 ? `Zbývá ${days} ${dayWord}` : days === 0 ? 'Dnes je den plesu!' : 'Proběhlo';
   const summaries = [
     ['Otevřené úkoly', open.length, 'checklist', 'violet', 'tasks', canSee('tasks')],
     ['Hotové úkoly', done, 'check', 'mint', 'done', canSee('tasks')],
@@ -336,20 +356,27 @@ function overview() {
     ${event.date || event.venue ? `<p class="event-details">
       ${event.date ? (canSee('calendar') ? button(longDate(event.date), 'event-date', 'calendar', 'quiet') :
         `<time datetime="${event.date}">${longDate(event.date)}</time>`) : ''}
-      ${event.venue ? `<span>${esc(event.venue)}</span>` : ''}</p>` : ''}
+      ${event.venue ? `<span>${esc(event.venue)}</span>` : ''}
+      ${event.date ? `<strong class="event-countdown">${countdown}</strong>` : ''}</p>` : ''}
     ${canSee('tasks') ? `<p>${isAdmin() ? 'Rozdělte práci v týmu a mějte termíny na jednom místě.' : 'Podívejte se, co má váš tým na starosti a kdy to má být hotové.'}</p>
     ${button('Otevřít úkoly', 'nav', 'checklist', 'hero-button', 'data-page="tasks"')}` :
       canSee('calendar') ? button('Otevřít kalendář', 'nav', 'calendar', 'hero-button calendar-link', 'data-page="calendar"') : ''}</div>
     <div class="orbit-art" aria-hidden="true"><i></i><i></i><i></i><i></i><b>✦</b><span>✦</span><em>✦</em></div>
   </section>
+  ${overdue.length ? `<section class="panel overview-tasks overdue-panel"><header class="panel-head"><h2>Po termínu</h2></header>
+    ${table(overdue)}</section>` : ''}
   ${summaries.length ? `<div class="stats">${summaries.map(([label, count, symbol, color, destination]) =>
     `<button class="stat panel" data-action="${destination === 'done' ? 'view-done' : 'nav'}" data-page="${destination}">
       <span class="stat-icon ${color}">${icon(symbol)}</span><strong>${count}</strong><span>${label}</span>
     </button>`).join('')}</div>` : ''}
   <div class="dashboard-grid ${canSee('tasks') ? '' : 'dashboard-no-tasks'}">
-    ${canSee('tasks') ? `<section class="panel overview-tasks"><header class="panel-head"><div><h2>Nejbližší deadliny</h2><p>Otevřené úkoly podle data odevzdání</p></div>
-      ${button('Všechny úkoly', 'nav', '', 'quiet', 'data-page="tasks"')}</header>${table(nearest)}</section>` : ''}
+    ${canSee('tasks') ? `<section class="panel overview-tasks"><header class="panel-head"><h2>Moje nejbližší úkoly</h2>
+      ${button('Všechny úkoly', 'nav', '', 'quiet', 'data-page="tasks"')}</header>${own.length ? table(own) :
+      empty('Nemáš přímo přiřazené otevřené úkoly', '', 'checklist')}</section>` : ''}
     <aside class="dashboard-side">
+      ${canSee('tasks') ? `<section class="panel overview-tasks"><header class="panel-head"><h2>Nejbližší termíny týmu</h2></header>
+        ${nearest.filter(task => task.due >= date).slice(0, 4).map(task => `<div class="team-deadline">${taskLink(task)}<time datetime="${task.due}">${shortDate(task.due)}</time></div>`).join('') ||
+        empty('Žádné nadcházející termíny', '', 'calendar')}</section>` : ''}
       ${canSee('tasks') ? `<section class="panel progress-panel"><h2>Stav příprav</h2><div class="progress-label"><strong>${progress} %</strong><span>${done} / ${tasks.length} hotovo</span></div>
         <progress value="${done}" max="${tasks.length || 1}" aria-label="Dokončené úkoly"></progress></section>` : ''}
       ${canSee('teams') ? `<section class="panel compact-teams"><header class="panel-head"><h2>Skupiny</h2>${button('Zobrazit', 'nav', '', 'quiet', 'data-page="teams"')}</header>
@@ -377,7 +404,7 @@ function taskCard(task) {
     ${task.created_by ? `<small class="task-author">Zadal/a ${taskAuthor(task)}</small>` : ''}
     ${task.description ? `<p>${esc(task.description)}</p>` : ''}
     ${task.owner_id ? `<div class="card-owner" title="Hlavní odpovědná osoba">${taskOwner(task, true)}</div>` : ''}
-    <div class="card-foot">${assignments(task)}<span class="checklist-summary" data-checklist-summary="${task.id}">${checklistSummary(task.checklist)}</span>
+    <div class="card-foot">${assignments(task)}<span class="checklist-summary" data-checklist-summary="${task.id}">${checklistSummary(task.checklist)}</span>${taskCounters(task)}
       ${task.due ? `<span class="row-date ${late ? 'late' : ''}" title="Deadline">${icon('calendar')}${shortDate(task.due)}</span>` : ''}</div>
     ${task.canChangeStatus ? `<div class="task-quick-status" aria-label="Rychlá změna stavu">
       ${Object.entries(statusNames).filter(([status]) => status !== task.status).map(([status, title]) =>
@@ -421,9 +448,48 @@ function modal(title, content, type = '') {
   dialog.innerHTML = `<header class="dialog-head"><h2 id="dialog-title">${title}</h2>
     ${button('', 'close', 'close', 'icon-button quiet', 'aria-label="Zavřít okno"')}</header>
     <div class="dialog-body">${content}</div>`;
+  rememberForms(dialog);
   if (!dialog.open) dialog.showModal();
   const field = dialog.querySelector('input:not([type="checkbox"]):not([type="hidden"]), textarea, select');
   (field || dialog.querySelector('button'))?.focus();
+}
+
+function formValues(form) {
+  return JSON.stringify([...new FormData(form)].map(([key, value]) =>
+    [key, typeof value === 'string' ? value : [value.name, value.size, value.type]]));
+}
+
+function rememberForms(container) {
+  for (const form of container.querySelectorAll('[data-form]')) initialForms.set(form, formValues(form));
+}
+
+function confirmAction(title, message, label = 'Potvrdit') {
+  if (confirmation.open) return Promise.resolve(false);
+  confirmation.returnValue = '';
+  confirmation.innerHTML = `<header class="dialog-head"><h2 id="confirmation-title">${esc(title)}</h2></header>
+    <form method="dialog" class="dialog-body"><p>${esc(message)}</p><div class="form-actions">
+      <button class="button quiet" value="cancel" autofocus>Zpět</button>
+      <button class="button danger" value="confirm">${esc(label)}</button></div></form>`;
+  return new Promise(resolve => {
+    confirmation.addEventListener('close', () => resolve(confirmation.returnValue === 'confirm'), { once: true });
+    confirmation.showModal();
+  });
+}
+
+async function mayDiscardModal() {
+  const dirty = [...dialog.querySelectorAll('[data-form]')].some(form =>
+    initialForms.has(form) && initialForms.get(form) !== formValues(form));
+  return !dirty || await confirmAction('Zahodit změny?', 'V tomto okně máš neuložené změny.', 'Zahodit změny');
+}
+
+async function closeModal() {
+  if (dialog.open && await mayDiscardModal()) dialog.close();
+}
+
+function clickedBackdrop(event) {
+  if (event.target !== event.currentTarget) return false;
+  const { top, right, bottom, left } = event.currentTarget.getBoundingClientRect();
+  return event.clientX < left || event.clientX > right || event.clientY < top || event.clientY > bottom;
 }
 
 function taskPeople(teams, selectedOwner, selectedMembers, canReassign) {
@@ -446,6 +512,8 @@ function editTask(task = {}, status = 'todo') {
   modal(task.id ? 'Upravit úkol' : 'Nový úkol', editForm('tasks', task.id,
     input('title', 'Název úkolu', task.title, 'text', 'required maxlength="150"') +
     textarea('description', 'Zadání', task.description, 6000) +
+    (task.copyChecklistFrom ? `<input type="hidden" name="copyChecklistFrom" value="${task.copyChecklistFrom}">
+      <p class="muted">Do nového úkolu se zkopírují položky checklistu (${task.checklistCount}).</p>` : '') +
     `<div class="fields-row">${canSetStatus ? select('status', 'Stav', statusNames, task.status || status) : ''}
     ${user.access.editTaskPriority ? select('priority', 'Priorita', { normal: 'Běžná', high: 'Vysoká' }, task.priority || 'normal') : ''}</div>
     ${user.access.editTaskDates ? `<div class="fields-row">${input('scheduled', 'Plánovaný termín', task.scheduled, 'date')}
@@ -496,16 +564,16 @@ function editMember(member = {}) {
     '<p class="muted">Přihlašovací účet můžete aktivnímu členovi s e-mailem založit ze seznamu členů.</p>'));
 }
 
-function leaveRoleEditor() {
-  if (roleEditor.saving || (roleEditor.draft && !window.confirm('Zahodit neuložené změny role?'))) return false;
+async function leaveRoleEditor() {
+  if (roleEditor.saving || (roleEditor.draft && !await confirmAction('Zahodit změny role?', 'Tvoje změny zatím nejsou uložené.', 'Zahodit změny'))) return false;
   roleEditor.draft = null;
   roleEditor.error = '';
   return true;
 }
 
-function selectRole(id) {
+async function selectRole(id) {
   if (id && id === selectedRole()?.id) return;
-  if (!leaveRoleEditor()) return;
+  if (!await leaveRoleEditor()) return;
   roleEditor = newRoleEditor(id, roleEditor.roleQuery);
   if (!id) roleEditor.draft = { ...item('roles', 'member'), id: '', name: '' };
   render();
@@ -532,6 +600,16 @@ function syncRoleDraft() {
   document.querySelectorAll('.role-switch').forEach(input => { input.checked = Boolean(draft[input.name]); });
   const teamScope = document.querySelector('[data-form="roles"] [name="teamScope"]');
   if (teamScope) teamScope.value = draft.teamScope;
+  for (const [id, level] of Object.entries(accessLevels)) {
+    const control = document.querySelector(`[name="access-${id}"]`);
+    if (!control) continue;
+    const value = selectedAccessLevel(draft, level);
+    if (value === '-1' && ![...control.options].some(option => option.value === '-1')) {
+      control.add(new Option('Vlastní nastavení', '-1'));
+    }
+    control.value = value;
+    if (value !== '-1') control.querySelector('option[value="-1"]')?.remove();
+  }
   const preview = document.querySelector('#role-preview-items');
   if (preview) preview.innerHTML = rolePreview(roleVisibleSections(draft));
   const summary = document.querySelector('#role-access-summary');
@@ -585,9 +663,9 @@ async function saveRoleDraft() {
   } finally { roleEditor.saving = false; }
 }
 
-function confirmRoleDeletion(role) {
+async function confirmRoleDeletion(role) {
   const hadDraft = Boolean(roleEditor.draft);
-  if (!role || role.id === 'admin' || role.id === 'member' || !leaveRoleEditor()) return;
+  if (!role || role.id === 'admin' || role.id === 'member' || !await leaveRoleEditor()) return;
   if (hadDraft) render();
   const count = data.members.filter(member => member.role === role.id).length;
   const replacements = Object.fromEntries(data.roles.filter(other => other.id !== 'admin' && other.id !== role.id)
@@ -671,6 +749,7 @@ async function openTask(id, focusComment = false) {
       <div><dt>Deadline</dt><dd>${task.due ? longDate(task.due) : '—'}</dd></div></dl>
     <div class="detail-actions">${task.canChangeStatus ? select('detail-status', 'Změnit stav', statusNames, task.status) : ''}
       ${task.canEdit ? button('Upravit úkol', 'edit-task', '', 'quiet', `data-id="${id}"`) : ''}
+      ${canCreateTasks() ? button('Duplikovat úkol', 'duplicate-task', '', 'quiet', `data-id="${id}"`) : ''}
       ${task.canDelete ? `<span id="task-deletion">${taskDeletionAction(task)}</span>` : ''}
       ${button('Zkopírovat odkaz', 'copy-task-url', '', 'quiet', `data-id="${id}"`)}</div>
     ${checklists ? `<section class="task-checklist" aria-labelledby="checklist-title">
@@ -691,19 +770,44 @@ async function openTask(id, focusComment = false) {
   </div>`, type);
   if (task.canChangeStatus) dialog.querySelector('[name="detail-status"]').dataset.id = id;
   if (focusComment) dialog.querySelector('[name="body"]')?.focus();
-  const sections = Promise.all([files && listAttachments(id), checklists && loadChecklist(id)]);
-  if (!comments) return sections;
+  await Promise.all([files && listAttachments(id), checklists && loadChecklist(id), comments && loadComments(id)]);
+}
+
+function updateTaskCounter(id, key, count) {
+  const task = item('tasks', id);
+  if (!task || task[key] === count) return;
+  task[key] = count;
+  for (const counter of app.querySelectorAll(`[data-task-counters="${id}"]`)) counter.outerHTML = taskCounters(task);
+}
+
+async function loadComments(id, changedComment) {
+  const container = dialog.querySelector('#task-comments');
+  if (!container) return;
   try {
     const comments = await api(`/tasks/${id}/comments`);
-    if (modalType !== type || !dialog.open) return;
-    document.querySelector('#task-comments').innerHTML = comments.length ? comments.map(comment => `<article class="comment">
+    if (!container.isConnected || modalType !== `task-${id}` || !dialog.open) return;
+    updateTaskCounter(id, 'commentCount', comments.length);
+    const editors = new Map([...container.querySelectorAll('[data-form="edit-comment"]:not([hidden])')]
+      .filter(form => form.dataset.comment !== changedComment).map(form => [form.dataset.comment, form.closest('.comment')]));
+    container.innerHTML = comments.length ? comments.map(comment => `<article class="comment">
       ${avatar(comment, 'avatar small')}<div><div class="comment-meta"><strong>${esc(comment.name)}</strong>
       <time datetime="${new Date(comment.created).toISOString()}">${new Intl.DateTimeFormat('cs-CZ', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Europe/Prague' }).format(comment.created)}</time></div>
-      <p>${esc(comment.body)}</p></div></article>`).join('') : '<p class="muted">Zatím bez komentářů.</p>';
+      <p class="comment-text">${esc(comment.body)}</p>
+      ${(rolePreviewState ? isAdmin() || comment.ownComment : comment.canEdit) ? `<div class="card-actions">
+        ${button('Upravit', 'edit-comment', '', 'quiet', 'aria-expanded="false"')}
+        ${button('Smazat', 'delete-comment', '', 'danger', `data-id="${id}" data-comment="${comment.id}"`)}</div>
+        <form data-form="edit-comment" data-id="${id}" data-comment="${comment.id}" hidden>
+          ${textarea('body', 'Upravit komentář', comment.body, 3000, 'required')}
+          <p class="form-error" aria-live="polite"></p><button class="button primary" type="submit">Uložit komentář</button>
+        </form>` : ''}</div></article>`).join('') : '<p class="muted">Zatím bez komentářů.</p>';
+    rememberForms(container);
+    for (const form of container.querySelectorAll('[data-form="edit-comment"]')) {
+      const editor = editors.get(form.dataset.comment);
+      if (editor) form.closest('.comment').replaceWith(editor);
+    }
   } catch (error) {
-    if (modalType === type && dialog.open) document.querySelector('#task-comments').textContent = error.message;
+    if (container.isConnected) container.textContent = error.message;
   }
-  await sections;
 }
 
 function taskDeletionAction(task) {
@@ -751,7 +855,17 @@ async function loadChecklist(id) {
   const controls = dialog.querySelector('#checklist-controls');
   try {
     const result = await api(`/tasks/${id}/checklist`);
-    if (controls.isConnected && dialog.open) showChecklist(controls, result);
+    if (controls.isConnected && dialog.open) {
+      if (rolePreviewState) {
+        const contributes = isAdmin() || item('tasks', id)?.assignedToMe;
+        result.canAdd = contributes && user.access.addChecklist;
+        result.canRename = contributes && user.access.editChecklist;
+        result.canComplete = contributes && user.access.completeChecklist;
+        result.canDelete = contributes && user.access.deleteChecklist;
+      }
+      showChecklist(controls, result);
+      rememberForms(controls);
+    }
   } catch (error) {
     if (controls.isConnected) controls.textContent = error.message;
   }
@@ -769,6 +883,7 @@ async function updateChecklist(controls, method, itemId, payload) {
     if (controls.isConnected && dialog.open) {
       showChecklist(controls, result);
       const newItem = controls.querySelector('.checklist-add input');
+      rememberForms(controls);
       if (newItem && method !== 'POST') newItem.value = draft;
       (controls.querySelector(`input[data-item="${itemId}"]`) || newItem)?.focus();
     }
@@ -783,9 +898,11 @@ async function listAttachments(id) {
     if (!container.isConnected) return;
     const task = item('tasks', id);
     if (task) updateTaskDeletion(task, files.length > 0);
+    updateTaskCounter(id, 'attachmentCount', files.length);
     container.innerHTML = files.length ? `<ul class="attachment-list">${files.map(file =>
-      `<li>${fileLink(id, file, user.access.downloadFiles)}<span class="muted">${fileSize(file.size)}</span>
-        ${file.canRemove ? button('Odebrat', 'remove-attachment', '', 'danger', `data-id="${id}" data-file="${file.id}"`) : ''}</li>`).join('')}</ul>` :
+      `<li>${fileLink(id, file, user.access.downloadFiles && !rolePreviewState)}<span class="muted">${fileSize(file.size)}</span>
+        ${(rolePreviewState ? isAdmin() || (task?.assignedToMe && user.access[file.ownFile ? 'removeOwnFiles' : 'removeOtherFiles']) : file.canRemove) ?
+          button('Odebrat', 'remove-attachment', '', 'danger', `data-id="${id}" data-file="${file.id}"`) : ''}</li>`).join('')}</ul>` :
       '<p class="muted">Zatím bez příloh.</p>';
   } catch (error) {
     if (container.isConnected) container.textContent = error.message;
@@ -808,7 +925,7 @@ async function refreshWorkspace() {
 
 // Na pozadí překreslujeme jen změněný přehled. Dialog má vlastní DOM a rozepsaný formulář zůstane otevřený.
 async function refreshInBackground() {
-  if (!user || user.mustChange || document.hidden || dragTask || backgroundRefresh) return;
+  if (!user || user.mustChange || document.hidden || dragTask || backgroundRefresh || rolePreviewState) return;
   const controller = new AbortController();
   backgroundRefresh = controller;
   const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(refreshInterval)]);
@@ -837,6 +954,10 @@ async function refreshInBackground() {
       dialog.close();
       notify('Oprávnění k úpravě rozpočtu se změnilo.');
     }
+    if (dialog.open && modalType === 'poll' && !user.access.polls) {
+      dialog.close();
+      notify('Oprávnění k anketám se změnilo.');
+    }
     if (dialog.open && modalType === 'calendar-export' && (!user.access.calendar || !user.access.calendarExport)) {
       dialog.close();
       notify('Oprávnění k exportu kalendáře se změnilo.');
@@ -864,6 +985,161 @@ async function changeStatus(id, status) {
   notify('Stav úkolu byl změněn.');
 }
 
+function startRolePreview() {
+  const role = selectedRole();
+  if (!isAdmin() || !role || rolePreviewState) return;
+  enterPreview(projectWorkspace(data, validRolePermissions(role)));
+}
+
+async function startMemberPreview(id) {
+  if (!isAdmin() || !user.isFounder || rolePreviewState || !id || id === user.id) return;
+  const founderId = user.id;
+  const workspace = await api(`/member-preview/${id}/workspace`);
+  if (user?.id !== founderId || rolePreviewState || page !== 'members') return;
+  enterPreview(workspace, id);
+}
+
+function enterPreview(workspace, memberId) {
+  backgroundRefresh?.abort();
+  rolePreviewState = { data, user, page, taskFiles, roleEditor, memberId };
+  data = workspace;
+  user = { ...data.user, mustChange: false };
+  roleEditor = newRoleEditor();
+  page = canSee('overview') ? 'overview' : visiblePage(user);
+  taskFiles = [];
+  mobileOpen = false;
+  writeRoute('replaceState', appPath(page));
+  render();
+  const preview = rolePreviewState;
+  if (page === 'files') void api('/files').then(files => {
+    if (rolePreviewState === preview && page === 'files') { taskFiles = files; render(); }
+  }).catch(error => notify(error.message));
+}
+
+function stopRolePreview() {
+  if (!rolePreviewState) return;
+  const { memberId } = rolePreviewState;
+  ({ data, user, page, taskFiles, roleEditor } = rolePreviewState);
+  rolePreviewState = null;
+  routedTask = 0;
+  if (dialog.open) dialog.close();
+  writeRoute('replaceState', appPath(page));
+  render();
+  const trigger = memberId ? `[data-action="start-member-preview"][data-id="${memberId}"]` : '[data-action="start-role-preview"]';
+  app.querySelector(trigger)?.focus();
+}
+
+function exportBudget() {
+  const text = value => {
+    const raw = String(value ?? '');
+    const safe = /^[\t\r\n]|^\s*[=+\-@＝＋－＠]/u.test(raw) ? "'" + raw : raw;
+    return '"' + safe.replaceAll('"', '""') + '"';
+  };
+  const amount = cents => cents == null ? '' : (cents / 100).toFixed(2).replace('.', ',');
+  const rows = filteredBudget(data.budget.entries, budgetDirection, query, budgetPaymentStatus);
+  const lines = ['Název;Typ;Kategorie;Plánovaná částka;Skutečná částka;Stav platby;Poznámka',
+    ...rows.map(row => [text(row.title), text(budgetDirections[row.direction]), text(row.category),
+      amount(row.planned), amount(row.actual), text(paymentStatuses[row.paymentStatus]), text(row.note)].join(';'))];
+  const url = URL.createObjectURL(new Blob(['\uFEFF', lines.join('\r\n'), '\r\n'], { type: 'text/csv;charset=utf-8' }));
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = `rozpocet-maturak-${today()}.csv`;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+const searchText = value => value.normalize('NFD').replace(/\p{M}/gu, '').toLocaleLowerCase('cs').trim();
+
+function renderGlobalSearch() {
+  const field = dialog.querySelector('#global-search');
+  const output = dialog.querySelector('#global-search-results');
+  const term = searchText(field.value);
+  if (!term) { output.textContent = 'Zadej název, jméno nebo část textu.'; return; }
+  const sections = [
+    ['tasks', data.tasks.map(task => [task.id, task.title, task.description])],
+    ['budget', (data.budget?.entries ?? []).map(row => [row.id, row.title, `${row.category} ${row.note}`])],
+    ['files', searchFiles.map(file => [file.id, file.name, file.taskTitle])],
+    ['members', data.members.filter(member => isAdmin() || member.active).map(member => [member.id, member.name, member.email])]
+  ];
+  output.innerHTML = sections.filter(([section]) => canSee(section)).map(([section, entries]) => {
+    const matches = entries.filter(([, title, detail]) => term.split(/\s+/).every(word =>
+      searchText(`${title} ${detail || ''}`).includes(word))).slice(0, 8);
+    return matches.length ? `<section class="search-group"><h3>${pages[section]}</h3>
+      ${matches.map(([id, title, detail]) => `<button type="button" class="search-result" data-action="search-result"
+        data-page="${section}" data-result="${esc(id)}"><strong>${esc(title)}</strong>${detail ? `<small>${esc(detail)}</small>` : ''}</button>`).join('')}</section>` : '';
+  }).join('') || '<p>Žádné výsledky.</p>';
+}
+
+async function openGlobalSearch() {
+  if (!user || user.mustChange || confirmation.open) return;
+  if (modalType === 'global-search' && dialog.open) { dialog.querySelector('#global-search').focus(); return; }
+  if (dialog.open && !await mayDiscardModal()) return;
+  searchFiles = [];
+  modal('Hledat v Maturáku', `<label class="search">${icon('search')}<input type="search" id="global-search"
+    aria-label="Hledat v Maturáku" placeholder="Hledat v Maturáku"></label>
+    <div id="global-search-results" aria-live="polite"></div><p class="form-error" id="search-error" aria-live="polite"></p>`, 'global-search');
+  renderGlobalSearch();
+  const field = dialog.querySelector('#global-search');
+  if (canSee('files')) {
+    try {
+      const files = await api('/files');
+      if (field.isConnected && dialog.open) { searchFiles = files; renderGlobalSearch(); }
+    } catch (error) {
+      if (field.isConnected) dialog.querySelector('#search-error').textContent = error.message;
+    }
+  }
+}
+
+async function openSearchResult(section, id) {
+  if (!await choosePage(section)) return;
+  if (section === 'tasks') {
+    const task = item('tasks', Number(id));
+    if (task) {
+      routedTask = task.id;
+      writeRoute('pushState', appPath('tasks', task.id), { openedTask: true });
+      await openTask(task.id);
+      return;
+    }
+  }
+  const prefix = { budget: 'budget', files: 'file', members: 'member' }[section];
+  const row = prefix && document.getElementById(`${prefix}-row-${id}`);
+  dialog.close();
+  if (!row) { notify('Výsledek už není dostupný.'); return; }
+  // Dialog po zavření vrací fokus původnímu tlačítku.
+  modalReturn = row;
+  row.scrollIntoView({ block: 'center' });
+}
+
+async function duplicateTask(id) {
+  const task = item('tasks', id);
+  if (!task || !canCreateTasks() || !await mayDiscardModal()) return;
+  const available = isAdmin() ? data.teams : data.taskCreationTeams;
+  const teams = task.teams.filter(team => available.some(option => option.id === team));
+  const checklistCount = user.access.checklists && user.access.addChecklist ? task.checklist?.total : 0;
+  if (!dialog.open || modalType !== `task-${id}`) return;
+  const suffix = ' (kopie)';
+  editTask({ title: task.title.slice(0, 150 - suffix.length) + suffix, description: task.description,
+    teams, members: task.members, checklistCount, copyChecklistFrom: checklistCount ? id : null });
+}
+
+dialog.addEventListener('cancel', event => { event.preventDefault(); void closeModal(); });
+dialog.addEventListener('click', event => { if (clickedBackdrop(event)) void closeModal(); });
+confirmation.addEventListener('click', event => { if (clickedBackdrop(event)) confirmation.close('cancel'); });
+
+document.addEventListener('keydown', event => {
+  if ((!event.ctrlKey && !event.metaKey) || event.isComposing || event.repeat) return;
+  if (event.key.toLowerCase() === 'k' && user && !user.mustChange) {
+    event.preventDefault();
+    void openGlobalSearch();
+  }
+  if (event.key !== 'Enter' || event.target.tagName !== 'TEXTAREA') return;
+  const form = event.target.form;
+  if (['tasks', 'comment', 'edit-comment'].includes(form?.dataset.form) && !form.querySelector('[type="submit"]').disabled) {
+    event.preventDefault();
+    form.requestSubmit();
+  }
+});
+
 dialog.addEventListener('close', () => {
   if (dialog.open) return;
   modalType = '';
@@ -890,6 +1166,11 @@ document.addEventListener('click', async event => {
   try {
     switch (action) {
       case 'nav': await choosePage(next); break;
+      case 'global-search': await openGlobalSearch(); break;
+      case 'search-result': await openSearchResult(next, target.dataset.result); break;
+      case 'start-role-preview': startRolePreview(); break;
+      case 'start-member-preview': await startMemberPreview(id); break;
+      case 'stop-role-preview': stopRolePreview(); break;
       case 'menu': mobileOpen = !mobileOpen; render(); break;
       case 'view-done': if (await choosePage('tasks')) { scope = 'done'; render(); } break;
       case 'view':
@@ -924,7 +1205,22 @@ document.addEventListener('click', async event => {
         }
         break;
       }
-      case 'edit-task': editTask(item('tasks', id)); break;
+      case 'edit-task': if (await mayDiscardModal()) editTask(item('tasks', id)); break;
+      case 'duplicate-task': await duplicateTask(id); break;
+      case 'edit-comment': {
+        const form = target.closest('.comment').querySelector('[data-form="edit-comment"]');
+        form.hidden = !form.hidden;
+        target.setAttribute('aria-expanded', String(!form.hidden));
+        if (!form.hidden) form.elements.body.focus();
+        break;
+      }
+      case 'delete-comment': {
+        if (!await confirmAction('Smazat komentář?', 'Komentář bude trvale odebraný z úkolu.', 'Smazat komentář')) break;
+        await api(`/tasks/${id}/comments/${target.dataset.comment}`, 'DELETE');
+        if (modalType === `task-${id}` && dialog.open) await loadComments(id, target.dataset.comment);
+        notify('Komentář byl smazán.');
+        break;
+      }
       case 'edit-check-item': {
         const form = target.closest('li').querySelector('.checklist-edit');
         form.hidden = !form.hidden;
@@ -933,7 +1229,7 @@ document.addEventListener('click', async event => {
         break;
       }
       case 'remove-check-item': {
-        if (!window.confirm('Odebrat tuto položku z checklistu?')) break;
+        if (!await confirmAction('Odebrat položku?', 'Položka bude odebraná z checklistu.', 'Odebrat položku')) break;
         const controls = target.closest('#checklist-controls');
         try {
           await updateChecklist(controls, 'DELETE', target.closest('li').dataset.item);
@@ -947,17 +1243,22 @@ document.addEventListener('click', async event => {
       case 'new-member': editMember(); break;
       case 'edit-member': editMember(item('members', id)); break;
       case 'delete-member': {
+        await pullWorkspace();
         const member = item('members', id);
         if (!member) { notify('Člen už není dostupný.'); break; }
+        const affected = data.tasks.filter(task => task.status !== 'done' && (task.owner_id === id ||
+          (!task.owner_id && task.members.length === 1 && task.members[0] === id))).length;
         modal('Smazat člena?', editForm('delete', id,
           `<input type="hidden" name="resource" value="members">
           <p>Chceš smazat člena <strong>${esc(member.name)}</strong>?</p>
-          <p>Člen zmizí z adresáře, skupin a přiřazených úkolů. Přihlašovací účet se zruší. Úkoly, komentáře a přílohy zůstanou v historii.</p>`,
+          <p>Člen zmizí z adresáře, skupin a přiřazených úkolů. Přihlašovací účet se zruší. Úkoly, komentáře a přílohy zůstanou v historii.</p>
+          ${affected ? `<p class="member-delete-warning"><strong>Dotčené otevřené úkoly: ${affected}.</strong>
+            U těchto úkolů je člen hlavní odpovědnou osobou nebo jediným řešitelem.</p>` : ''}`,
           'Smazat člena'));
         break;
       }
-      case 'new-role': selectRole(''); break;
-      case 'select-role': selectRole(target.dataset.role); break;
+      case 'new-role': await selectRole(''); break;
+      case 'select-role': await selectRole(target.dataset.role); break;
       case 'toggle-role-section': {
         const section = rolePermissionSections[Number(target.dataset.section)];
         if (!section || roleEditor.saving) break;
@@ -991,7 +1292,7 @@ document.addEventListener('click', async event => {
         } finally { target.disabled = false; }
         break;
       }
-      case 'delete-role': confirmRoleDeletion(item('roles', target.dataset.role)); break;
+      case 'delete-role': await confirmRoleDeletion(item('roles', target.dataset.role)); break;
       case 'edit-event': editEvent(); break;
       case 'event-date': {
         if (await choosePage('calendar') && data.event.date) {
@@ -1003,6 +1304,42 @@ document.addEventListener('click', async event => {
         break;
       }
       case 'new-budget': editBudget({}); break;
+      case 'new-poll': modal('Přidat Google formulář', editPollForm(), 'poll'); break;
+      case 'edit-poll':
+      case 'open-poll': {
+        const poll = item('polls', id);
+        if (!poll) break;
+        if (action === 'open-poll') modal(esc(poll.title), embeddedPoll(poll, Boolean(rolePreviewState)), 'poll');
+        else if (poll.canManage) modal('Upravit odkaz na formulář', editPollForm(poll), 'poll');
+        break;
+      }
+      case 'remove-poll': {
+        const poll = item('polls', id);
+        if (!poll?.canManage || !await confirmAction('Odebrat formulář z Maturáku?',
+          'V Google Forms zůstane formulář i jeho odpovědi.', 'Odebrat odkaz')) break;
+        target.disabled = true;
+        try {
+          await api(`/polls/${id}`, 'DELETE', { version: poll.version });
+          await refreshWorkspace();
+          notify('Odkaz na formulář byl odebrán.');
+        } finally { target.disabled = false; }
+        break;
+      }
+      case 'export-budget': exportBudget(); break;
+      case 'pay-budget': {
+        const entry = data.budget.entries.find(row => row.id === id);
+        if (!entry || entry.paymentStatus !== 'pending') break;
+        target.disabled = true;
+        try {
+          await api(`/budget/${id}`, 'PATCH', { paymentStatus: 'paid', version: entry.version });
+          await refreshWorkspace();
+          notify('Položka byla označena jako zaplacená.');
+        } catch (error) {
+          if (error.status === 409) await refreshWorkspace().catch(() => {});
+          throw error;
+        } finally { target.disabled = false; }
+        break;
+      }
       case 'edit-budget':
       case 'delete-budget': {
         const entry = data.budget.entries.find(row => row.id === id);
@@ -1058,6 +1395,7 @@ document.addEventListener('click', async event => {
         break;
       }
       case 'remove-attachment': {
+        if (!await mayDiscardModal()) break;
         modal('Odebrat přílohu?', editForm('remove-attachment', id,
           `<input type="hidden" name="attachment" value="${target.dataset.file}">
           <p>Soubor se odstraní z úkolu i z úložiště.</p>`, 'Odebrat přílohu'));
@@ -1072,7 +1410,7 @@ document.addEventListener('click', async event => {
           V seznamu členů, skupinách a historii úkolů zůstane.</p>`, 'Zrušit účet'));
         break;
       }
-      case 'close': dialog.close(); break;
+      case 'close': await closeModal(); break;
       case 'demo':
         target.disabled = true;
         try { await api('/demo', 'POST'); await load(); } finally { target.disabled = false; }
@@ -1105,6 +1443,7 @@ document.addEventListener('click', async event => {
       case 'confirm-delete': {
         const task = type === 'tasks';
         if (task && item('tasks', id)?.hasAttachments) { notify('Nejdřív odeber přílohy úkolu.'); break; }
+        if (!await mayDiscardModal()) break;
         modal(task ? 'Smazat úkol?' : 'Smazat skupinu?', editForm('delete', id,
           `<input type="hidden" name="resource" value="${type}"><p>${task ?
             'Úkol, jeho checklist a komentáře budou trvale smazány.' : 'Skupina bude odstraněna z úkolů a ze seznamu skupin.'}</p>`, 'Potvrdit smazání'));
@@ -1117,6 +1456,23 @@ document.addEventListener('click', async event => {
         notify('Heslo bylo zkopírováno.');
         break;
       }
+      case 'copy-invitation': {
+        const email = dialog.querySelector('[name="account-email"]').value;
+        const password = dialog.querySelector('[name="temporary"]').value;
+        const invitation = `Ahoj, tady jsou přihlašovací údaje do aplikace Maturák.\n\n${window.location.origin}\nE-mail: ${email}\nDočasné heslo: ${password}\n\nPři prvním přihlášení si nastav vlastní heslo.`;
+        try {
+          await navigator.clipboard.writeText(invitation);
+          notify('Pozvánka byla zkopírována.');
+        } catch {
+          const fallback = dialog.querySelector('#invitation-fallback');
+          fallback.hidden = false;
+          const field = fallback.querySelector('textarea');
+          field.value = invitation;
+          field.focus();
+          field.select();
+        }
+        break;
+      }
     }
   } catch (error) {
     notify(error.message);
@@ -1125,6 +1481,7 @@ document.addEventListener('click', async event => {
 
 document.addEventListener('input', event => {
   const control = event.target;
+  if (control.id === 'global-search') renderGlobalSearch();
   if (control.id === 'role-name') updateRoleField(control);
   if (control.id === 'role-search') {
     roleEditor.roleQuery = control.value;
@@ -1145,7 +1502,7 @@ document.addEventListener('input', event => {
   }
   if (event.target.id === 'file-search') {
     query = event.target.value;
-    document.querySelector('#file-results').innerHTML = fileTable(taskFiles, query, user.access.downloadFiles);
+    document.querySelector('#file-results').innerHTML = fileTable(taskFiles, query, user.access.downloadFiles && !rolePreviewState);
   }
   if (event.target.id === 'budget-search') {
     query = event.target.value;
@@ -1161,7 +1518,30 @@ document.addEventListener('change', async event => {
   const control = event.target;
   if (control.form?.dataset.form === 'roles') {
     if (control.name === 'rolePreset') applyRolePreset(control.value);
+    else if (control.name.startsWith('access-')) {
+      const level = accessLevels[control.name.slice(7)];
+      const index = Number(control.value);
+      if (!level || index < 0 || roleEditor.saving) return;
+      const cleared = toggleRolePermissions(selectedRole(), level.grants.flat(), false);
+      roleEditor.draft = toggleRolePermissions(cleared, level.grants.slice(0, index + 1).flat(), true);
+      syncRoleDraft();
+    }
     else updateRoleField(control);
+    return;
+  }
+  if (control.name === 'member-role') {
+    const previousRole = control.dataset.previousRole;
+    control.disabled = true;
+    try {
+      await api(`/members/${control.dataset.id}/role`, 'PATCH', { role: control.value, previousRole });
+      await refreshWorkspace();
+      app.querySelector(`[name="member-role"][data-id="${control.dataset.id}"]`)?.focus({ preventScroll: true });
+      notify('Role člena byla změněna.');
+    } catch (error) {
+      control.value = previousRole;
+      if (error.status === 409 || error.status === 404) await refreshWorkspace().catch(() => {});
+      notify(error.message);
+    } finally { control.disabled = false; }
     return;
   }
   if (control.name === 'budget-direction') {
@@ -1239,6 +1619,14 @@ document.addEventListener('submit', async event => {
   errorBox.textContent = '';
   try {
     if (type === 'login') { await api('/login', 'POST', payload); await load(); return; }
+    if (type === 'google-form') {
+      if (id) payload.version = Number(payload.version);
+      await api(id ? `/polls/${id}` : '/polls', id ? 'PUT' : 'POST', payload);
+      if (form.isConnected && dialog.open) dialog.close();
+      await refreshWorkspace();
+      notify(id ? 'Odkaz na formulář byl upraven.' : 'Formulář byl přidán.');
+      return;
+    }
     if (type === 'password' || type === 'first-password') {
       if (payload.password !== payload.confirm) throw new Error('Zadaná nová hesla se liší.');
       await api('/password', 'POST', { current: payload.current, password: payload.password });
@@ -1247,9 +1635,14 @@ document.addEventListener('submit', async event => {
       notify('Heslo bylo změněno.');
       return;
     }
-    if (type === 'comment') {
-      await api(`/tasks/${id}/comments`, 'POST', payload);
-      if (dialog.open && modalType === `task-${id}`) await openTask(Number(id), true);
+    if (type === 'comment' || type === 'edit-comment') {
+      const editing = type === 'edit-comment';
+      await api(`/tasks/${id}/comments${editing ? `/${form.dataset.comment}` : ''}`, editing ? 'PATCH' : 'POST', payload);
+      if (dialog.open && modalType === `task-${id}`) {
+        if (!editing) form.reset();
+        await loadComments(Number(id), form.dataset.comment);
+      }
+      if (editing) notify('Komentář byl upraven.');
       return;
     }
     if (type === 'checklist-add' || type === 'checklist-edit') {
@@ -1281,7 +1674,9 @@ document.addEventListener('submit', async event => {
       modal('Přihlašovací údaje', `<p class="muted">Předejte členovi e-mail a dočasné heslo. Heslo se zobrazí pouze v tomto okně.</p>
         ${input('account-email', 'E-mail', credentials.email, 'email', 'readonly')}
         ${input('temporary', 'Dočasné heslo', credentials.password, 'text', 'readonly autocomplete="off"')}
-        <div class="form-actions">${button('Kopírovat heslo', 'copy-password', '', 'quiet')}${button('Hotovo', 'close', 'check', 'primary')}</div>`);
+        <div class="form-actions">${button('Kopírovat heslo', 'copy-password', '', 'quiet')}
+          ${button('Zkopírovat pozvánku', 'copy-invitation', '', 'quiet')}${button('Hotovo', 'close', 'check', 'primary')}</div>
+        <div id="invitation-fallback" hidden>${textarea('invitation', 'Pozvánka k ručnímu zkopírování', '', 1000, 'readonly')}</div>`);
       await refreshWorkspace();
       return;
     }
@@ -1316,6 +1711,7 @@ document.addEventListener('submit', async event => {
         }
         delete payload.includeAssignments;
         if (fields.has('ownerId')) payload.ownerId = payload.ownerId ? Number(payload.ownerId) : null;
+        if (fields.has('copyChecklistFrom')) payload.copyChecklistFrom = Number(payload.copyChecklistFrom);
       }
       if (type === 'members') payload.active = payload.active === '1';
       if (type === 'budget') payload.version = Number(payload.version);

@@ -3,7 +3,7 @@ import { promisify } from 'node:util';
 import { origin } from './config.mjs';
 import { get, run, transaction } from './database.mjs';
 import { fail } from './http.mjs';
-import { adminRole, memberFields } from './workspace.mjs';
+import { adminRole, memberFields, protectFounderAccount } from './workspace.mjs';
 
 const derive = promisify(scrypt);
 export const randomPassword = () => randomBytes(18).toString('base64url');
@@ -98,6 +98,7 @@ export function setTemporaryPassword(id, hash) {
 }
 
 export function revokeAccount(id, user) {
+  protectFounderAccount(id, user);
   if (id === user.id) fail(400, 'Vlastní účet správce tady zrušit nejde.');
   transaction(() => {
     const changed = run('UPDATE members SET password = NULL, must_change = 0 WHERE id = ? AND password IS NOT NULL', id);
@@ -142,6 +143,7 @@ export async function issueMemberPassword(token, user, id, method, data) {
   const hash = await passwordHash(password);
   const admin = currentUser(token);
   if (admin?.role !== 'admin' || admin.mustChange) fail(403, 'Tuto změnu může provést správce.');
+  protectFounderAccount(id, admin);
   const member = get('SELECT email, active, password IS NOT NULL AS hasAccount FROM members WHERE id = ? AND deleted_at IS NULL', id);
   if (!member) fail(404, 'Člen už neexistuje.');
   if (!member.email) fail(400, 'Člen musí mít vyplněný e-mail.');

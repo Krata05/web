@@ -66,17 +66,21 @@ export function eventSettingsPage(event) {
     ${button('Upravit nastavení', 'edit-event', 'settings', 'primary')}</section>`;
 }
 
-export function budgetTable(entries, access, direction, query, paymentStatus) {
-  const canAct = access.editBudget || access.deleteBudget;
+export function filteredBudget(entries, direction, query, paymentStatus) {
   const search = query.trim().toLocaleLowerCase('cs');
-  const filtered = entries.filter(row => (!direction || row.direction === direction) &&
+  return entries.filter(row => (!direction || row.direction === direction) &&
     (!paymentStatus || row.paymentStatus === paymentStatus) &&
     `${row.title} ${row.category} ${row.note}`.toLocaleLowerCase('cs').includes(search));
+}
+
+export function budgetTable(entries, access, direction, query, paymentStatus) {
+  const canAct = access.editBudget || access.deleteBudget;
+  const filtered = filteredBudget(entries, direction, query, paymentStatus);
   if (!filtered.length) return empty(entries.length ? 'Žádná shoda' : 'Zatím žádné položky',
     entries.length ? 'Změň hledaný výraz nebo filtr.' : 'Příjmy a výdaje se zobrazí po přidání první položky.', 'wallet');
   return `<div class="table-wrap"><table class="budget-table">
     <thead><tr><th>Položka</th><th>Typ</th><th>Stav platby</th><th>Datum</th><th>Plán</th><th>Skutečnost</th>${canAct ? '<th>Akce</th>' : ''}</tr></thead>
-    <tbody>${filtered.map(row => `<tr>
+    <tbody>${filtered.map(row => `<tr id="budget-row-${row.id}" tabindex="-1">
       <td><strong>${esc(row.title)}</strong><small>${esc(row.category)}${row.note ? ` · ${esc(row.note)}` : ''}</small></td>
       <td><span class="label ${row.direction === 'income' ? 'mint' : 'peach'}">${budgetDirections[row.direction]}</span></td>
       <td><span class="label ${row.paymentStatus === 'paid' ? 'mint' : 'amber'}">${paymentStatuses[row.paymentStatus]}</span></td>
@@ -84,6 +88,7 @@ export function budgetTable(entries, access, direction, query, paymentStatus) {
       <td class="budget-money">${formatMoney(row.planned)}</td>
       <td class="budget-money">${row.actual === null ? '—' : formatMoney(row.actual)}</td>
       ${canAct ? `<td>${access.editBudget ? button('Upravit', 'edit-budget', '', 'quiet', `data-id="${row.id}"`) : ''}
+        ${access.editBudget && row.paymentStatus === 'pending' ? button('Označit jako zaplacené', 'pay-budget', '', 'quiet', `data-id="${row.id}"`) : ''}
         ${access.deleteBudget ? button('Smazat', 'delete-budget', '', 'danger', `data-id="${row.id}"`) : ''}</td>` : ''}
     </tr>`).join('')}</tbody></table></div>`;
 }
@@ -101,7 +106,8 @@ export function budgetPage({ entries, expenseLimit }, access, direction, query, 
   const balance = { planned: sums.income.planned - sums.expense.planned, actual: sums.income.actual - sums.expense.actual };
   const remaining = expenseLimit === null ? null : expenseLimit - sums.expense.planned;
   return `<div class="section-intro"><p class="page-description">Plánované a skutečné příjmy a výdaje plesu.</p>
-      ${access.createBudget ? button('Přidat položku', 'new-budget', 'plus', 'primary') : ''}</div>
+      <div class="card-actions">${button('Exportovat CSV', 'export-budget', '', 'quiet')}
+      ${access.createBudget ? button('Přidat položku', 'new-budget', 'plus', 'primary') : ''}</div></div>
     <div class="budget-summary">${Object.entries({ Příjmy: sums.income, Výdaje: sums.expense, 'Skutečné saldo': balance }).map(([label, total]) =>
       `<section class="panel budget-stat"><h2>${label}</h2>
         <strong class="${total.actual < 0 ? 'budget-over' : ''}">${formatMoney(total.actual)}</strong>
@@ -138,12 +144,12 @@ export function teamPage(data, admin, showTasks) {
     }).join('')}</div>${data.teams.length ? '' : `<div class="panel">${empty('Žádné skupiny', canCreate ? 'Založte první skupinu.' : 'Skupiny se zobrazí po přiřazení.', 'layers')}</div>`}`;
 }
 
-export function memberPage(data, user, admin) {
+export function memberPage(data, user, admin, canPreviewMembers = false) {
   if (!admin) {
     const active = data.members.filter(member => member.active);
     return `<p class="page-description">Adresář aktivních členů organizačního týmu.</p>
       <section class="panel">${active.length ? `<ul class="directory-list">${active.map(member =>
-        `<li class="member-name">${avatar(member)}<strong>${esc(member.name)}</strong>
+        `<li class="member-name" id="member-row-${member.id}" tabindex="-1">${avatar(member)}<strong>${esc(member.name)}</strong>
           ${member.email ? `<span class="muted">${esc(member.email)}</span>` : ''}</li>`).join('')}</ul>` :
         empty('Žádní členové', '', 'users')}</section>`;
   }
@@ -152,17 +158,24 @@ export function memberPage(data, user, admin) {
       <div class="table-wrap"><table><thead><tr><th>Jméno</th><th>E-mail</th><th>Role</th><th>Účet</th><th>Správa</th></tr></thead>
         <tbody>${data.members.map(member => {
           const role = data.roles.find(role => role.id === member.role);
-          return `<tr>
+          const canEditAccount = !member.isFounder || user.id === member.id;
+          return `<tr id="member-row-${member.id}" tabindex="-1">
           <td><span class="member-name">${avatar(member)}<strong>${esc(member.name)}</strong></span></td>
-          <td>${esc(member.email || '—')}</td><td><span class="label ${esc(role?.color || 'violet')}">${esc(role?.name || 'Člen')}</span></td>
+          <td>${esc(member.email || '—')}</td><td>${member.role === 'admin' ? `<span class="label ${esc(role?.color || 'violet')}">${esc(member.isFounder ? 'Zakladatel' : role?.name || 'Správce')}</span>` :
+            `<select name="member-role" data-id="${member.id}" data-previous-role="${esc(member.role)}" aria-label="Role člena ${esc(member.name)}">
+              ${data.roles.filter(option => option.id !== 'admin').map(option => `<option value="${esc(option.id)}" ${option.id === member.role ? 'selected' : ''}>${esc(option.name)}</option>`).join('')}
+            </select>`}</td>
           <td>${!member.active ? '<span class="label neutral">Neaktivní</span>' : member.hasAccount ? `<span class="label mint">${member.mustChange ? 'Dočasné heslo' : 'Založený'}</span>` : '<span class="label neutral">Bez účtu</span>'}</td>
-          <td><div class="card-actions">${button('Upravit', 'edit-member', '', 'quiet', `data-id="${member.id}"`)}
+          <td><div class="card-actions">
+          ${canPreviewMembers && member.active && member.id !== user.id ? button('Zobrazit pohled', 'start-member-preview', '', 'quiet',
+            `data-id="${member.id}" aria-label="Zobrazit pohled člena ${esc(member.name)}"`) : ''}
+          ${canEditAccount ? button('Upravit', 'edit-member', '', 'quiet', `data-id="${member.id}"`) : ''}
           ${member.id === user.id && member.hasAccount ? button('Změnit heslo', 'password', 'key', 'quiet') : ''}
-          ${member.id !== user.id && member.email && (member.active || member.hasAccount) ? button(member.hasAccount ? 'Obnovit heslo' : 'Založit účet',
+          ${canEditAccount && member.id !== user.id && member.email && (member.active || member.hasAccount) ? button(member.hasAccount ? 'Obnovit heslo' : 'Založit účet',
             'prepare-account', 'key', 'quiet', `data-id="${member.id}"`) : ''}
-          ${member.id !== user.id && member.hasAccount ? button('Zrušit účet', 'revoke-account', '', 'danger', `data-id="${member.id}"`) : ''}
-          ${member.id !== user.id ? button('Smazat člena', 'delete-member', '', 'danger', `data-id="${member.id}"`) : ''}</div>
-          ${!member.email && member.id !== user.id ? '<small class="task-author">Pro založení účtu doplňte e-mail.</small>' : ''}</td>
+          ${canEditAccount && member.id !== user.id && member.hasAccount ? button('Zrušit účet', 'revoke-account', '', 'danger', `data-id="${member.id}"`) : ''}
+          ${canEditAccount && member.id !== user.id ? button('Smazat člena', 'delete-member', '', 'danger', `data-id="${member.id}"`) : ''}</div>
+          ${canEditAccount && !member.email && member.id !== user.id ? '<small class="task-author">Pro založení účtu doplňte e-mail.</small>' : ''}</td>
         </tr>`;
         }).join('')}</tbody></table></div>`}</section>`;
 }
@@ -173,7 +186,7 @@ export function fileTable(taskFiles, query, canDownload) {
   if (!files.length) return empty(search ? 'Žádná shoda' : 'Zatím bez souborů',
     search ? 'Zkus hledat jiný název souboru nebo úkolu.' : 'Přílohy přidáš v detailu úkolu.', 'file');
   return `<div class="table-wrap"><table class="files-table"><thead><tr><th>Soubor</th><th>Úkol</th><th>Velikost</th><th>Nahráno</th></tr></thead>
-    <tbody>${files.map(file => `<tr><td>${fileLink(file.taskId, file, canDownload)}</td><td>
+    <tbody>${files.map(file => `<tr id="file-row-${file.id}" tabindex="-1"><td>${fileLink(file.taskId, file, canDownload)}</td><td>
     <a class="text-button task-name" href="${appPath('tasks', file.taskId)}" data-action="open-task" data-id="${file.taskId}">${esc(file.taskTitle)}</a></td>
     <td>${fileSize(file.size)}</td><td>${new Intl.DateTimeFormat('cs-CZ', { dateStyle: 'medium', timeZone: 'Europe/Prague' }).format(file.created)}</td></tr>`).join('')}</tbody></table></div>`;
 }

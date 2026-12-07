@@ -4,9 +4,9 @@ const colorNames = {
   violet: 'Fialová', mint: 'Mátová', peach: 'Oranžová', blue: 'Modrá', rose: 'Růžová', red: 'Červená',
   amber: 'Žlutá', lime: 'Limetková', teal: 'Petrolejová', sky: 'Nebeská', indigo: 'Indigová', slate: 'Břidlicová'
 };
-export const pages = { overview: 'Přehled', tasks: 'Úkoly', calendar: 'Kalendář', budget: 'Rozpočet', teams: 'Skupiny', files: 'Soubory',
+export const pages = { overview: 'Přehled', tasks: 'Úkoly', calendar: 'Kalendář', polls: 'Ankety', budget: 'Rozpočet', teams: 'Skupiny', files: 'Soubory',
   members: 'Členové', roles: 'Role', storage: 'Úložiště', settings: 'Nastavení plesu' };
-export const pageIcons = { overview: 'grid', tasks: 'checklist', calendar: 'calendar', budget: 'wallet', teams: 'layers',
+export const pageIcons = { overview: 'grid', tasks: 'checklist', calendar: 'calendar', polls: 'poll', budget: 'wallet', teams: 'layers',
   files: 'file', members: 'users', roles: 'key', storage: 'file', settings: 'settings' };
 export const eventThemes = { violet: 'Fialový', blue: 'Modrý', green: 'Zelený' };
 export const budgetDirections = { income: 'Příjem', expense: 'Výdaj' };
@@ -46,9 +46,14 @@ export const rolePermissionSections = [
   { title: 'Rozpočet', fields: {
     budget: 'Zobrazovat rozpočet', createBudget: 'Přidávat položky', editBudget: 'Upravovat položky',
     deleteBudget: 'Mazat položky', setBudgetLimit: 'Nastavovat limit výdajů'
-  }, hint: 'Pro každou změnu je potřeba také zobrazení rozpočtu.' }
+  }, hint: 'Pro každou změnu je potřeba také zobrazení rozpočtu.' },
+  { title: 'Ankety', fields: {
+    polls: 'Zobrazovat ankety', createPolls: 'Přidávat a spravovat vlastní odkazy na formuláře',
+    managePolls: 'Spravovat odkazy přidané ostatními'
+  }, hint: 'Kdo může odeslat odpověď, se nastavuje v Google Forms.' }
 ];
 const paths = {
+  poll: '<path d="M4 20h16M6 17v-4h3v4m2 0V7h3v10m2 0v-7h3v7"/>',
   wallet: '<rect x="3" y="5" width="18" height="14" rx="3"/><path d="M17 10h4v4h-4a2 2 0 0 1 0-4Z"/>',
   settings: '<path d="M4 6h16M4 12h16M4 18h16"/><circle cx="8" cy="6" r="2" fill="currentColor"/><circle cx="16" cy="12" r="2" fill="currentColor"/><circle cx="11" cy="18" r="2" fill="currentColor"/>',
   grid: '<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>',

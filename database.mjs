@@ -17,6 +17,10 @@ db.exec(`
     token TEXT PRIMARY KEY, member_id INTEGER NOT NULL REFERENCES members(id) ON DELETE CASCADE,
     expires INTEGER NOT NULL
   );
+  CREATE TABLE IF NOT EXISTS workspace_founder (
+    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+    member_id INTEGER NOT NULL UNIQUE REFERENCES members(id)
+  );
   CREATE INDEX IF NOT EXISTS sessions_member ON sessions(member_id);
   CREATE TABLE IF NOT EXISTS teams (
     id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, description TEXT NOT NULL, color TEXT NOT NULL
@@ -46,6 +50,7 @@ db.exec(`
     id INTEGER PRIMARY KEY, task_id INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
     member_id INTEGER NOT NULL REFERENCES members(id), body TEXT NOT NULL, created INTEGER NOT NULL
   );
+  CREATE INDEX IF NOT EXISTS comments_task ON comments(task_id);
   CREATE TABLE IF NOT EXISTS roles (
     id TEXT PRIMARY KEY, name TEXT NOT NULL, overview INTEGER NOT NULL,
     tasks INTEGER NOT NULL, calendar INTEGER NOT NULL, directory INTEGER NOT NULL,
@@ -86,6 +91,10 @@ db.exec(`
     member_id INTEGER PRIMARY KEY REFERENCES members(id) ON DELETE CASCADE,
     token_hash TEXT NOT NULL UNIQUE
   );
+  CREATE TABLE IF NOT EXISTS google_forms (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, description TEXT NOT NULL, url TEXT NOT NULL,
+    created_by INTEGER NOT NULL REFERENCES members(id), version INTEGER NOT NULL DEFAULT 1
+  );
 `);
 
 export const run = (sql, ...args) => db.prepare(sql).run(...args);
@@ -99,7 +108,7 @@ export const roleOptions = {
   changeVisibleStatus: 0, editTaskDates: 1, editTaskPriority: 1, setTaskOwner: 1, reassignGroupTasks: 1,
   deleteOwnGroupTasks: 0, fileOverview: 1, downloadFiles: 1, removeOtherFiles: 0,
   createGroups: 0, editGroups: 0, editGroupMembers: 0, deleteGroups: 0, viewMemberEmails: 0, editEvent: 0,
-  calendarExport: 0
+  calendarExport: 0, polls: 0, createPolls: 0, managePolls: 0
 };
 // Při rozdělení existujícího práva začnou nové volby se stejnou hodnotou.
 export const splitRoleOptions = {
@@ -128,6 +137,9 @@ transaction(() => {
   if (!memberColumns.has('deleted_at')) {
     db.exec('ALTER TABLE members ADD COLUMN deleted_at INTEGER');
   }
+  run(`INSERT OR IGNORE INTO workspace_founder(singleton, member_id)
+    SELECT 1, id FROM members WHERE role = 'admin' AND active = 1 AND password IS NOT NULL AND deleted_at IS NULL
+    ORDER BY id LIMIT 1`);
   const taskColumns = new Set(all('PRAGMA table_info(tasks)').map(column => column.name));
   if (!taskColumns.has('owner_id')) {
     db.exec('ALTER TABLE tasks ADD COLUMN owner_id INTEGER REFERENCES members(id)');
@@ -165,6 +177,7 @@ transaction(() => {
   }
   run(`INSERT OR IGNORE INTO roles (id, name, overview, tasks, calendar, directory, comments, taskScope, teamScope)
        VALUES ('member', 'Člen', 1, 1, 1, 0, 1, 'assigned', 'related')`);
+  if (!roleColumns.has('polls')) run("UPDATE roles SET polls = 1 WHERE id = 'member'");
   run("INSERT OR IGNORE INTO event_settings (singleton, name, venue, theme) VALUES (1, 'Maturitní ples', '', 'violet')");
   run('INSERT OR IGNORE INTO budget_settings (singleton) VALUES (1)');
 });

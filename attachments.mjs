@@ -92,7 +92,7 @@ export async function handleAttachments(req, res, token, user, taskId, fileId) {
     canContribute(user, access, uploader === user.id ? 'removeOwnFiles' : 'removeOtherFiles');
   if (!fileId && req.method === 'GET') {
     return all('SELECT id, name, size, created, uploader FROM attachments WHERE taskId = ? ORDER BY created DESC', taskId)
-      .map(({ uploader, ...row }) => ({ ...row, canRemove: canRemove(uploader) }));
+      .map(({ uploader, ...row }) => ({ ...row, ownFile: uploader === user.id, canRemove: canRemove(uploader) }));
   }
   if (!fileId && req.method === 'POST') {
     if (!canContribute(user, access, 'uploadFiles')) fail(403, 'Přílohy může přidat správce nebo řešitel s příslušným oprávněním.');

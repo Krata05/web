@@ -4,7 +4,8 @@ import { fail } from './http.mjs';
 import { toggleRolePermissions, validRolePermissions } from './public/role-policy.js';
 
 const effectiveRole = 'COALESCE(custom_role, role) AS role';
-export const memberFields = `id, name, email, ${effectiveRole}, active, password IS NOT NULL AS hasAccount, must_change AS mustChange`;
+export const memberFields = `id, name, email, ${effectiveRole}, active, password IS NOT NULL AS hasAccount,
+  must_change AS mustChange, EXISTS (SELECT 1 FROM workspace_founder WHERE member_id = members.id) AS isFounder`;
 const permissions = ['overview', 'tasks', 'calendar', 'directory', 'comments'];
 const extraPermissions = [...Object.keys(roleOptions), ...Object.keys(splitRoleOptions)];
 const roleColumns = ['name', 'color', ...permissions, 'taskScope', 'teamScope', ...extraPermissions];
@@ -155,9 +156,11 @@ export function workspace(user, storage) {
   const myTeams = new Set(memberships.filter(link => link.member_id === user.id).map(link => link.team_id));
   const scopedTasks = access.tasks || access.calendar ?
     all(`SELECT *, ${assignedTask} AS assignedToMe,
-      EXISTS (SELECT 1 FROM attachments WHERE taskId = tasks.id) AS hasAttachments
+      ${directlyAssigned} AS directlyAssignedToMe, ${assignedThroughTeam} AS assignedThroughMyTeam,
+      (SELECT COUNT(*) FROM comments WHERE task_id = tasks.id) AS commentCount,
+      (SELECT COUNT(*) FROM attachments WHERE taskId = tasks.id) AS attachmentCount
       FROM tasks WHERE ${visibleTask} ORDER BY due IS NULL, due, id DESC`,
-      user.id, user.id, user.id, ...taskVisibility(user)) : [];
+      user.id, user.id, user.id, user.id, user.id, user.id, ...taskVisibility(user)) : [];
   const calendarTasks = access.calendar ? termsInCalendar(scopedTasks, access) : [];
   const taskTeams = access.tasks ? all('SELECT * FROM task_teams') : [];
   const assignedIds = new Set(scopedTasks.filter(task => task.assignedToMe).map(task => task.id));
@@ -185,7 +188,9 @@ export function workspace(user, storage) {
     const canDelete = admin || Boolean(access.deleteOwnGroupTasks && ownGroupTask);
     return {
       ...task, canEdit, canChangeStatus: canChangeTaskStatus(user, task),
-      canDelete, hasAttachments: Boolean((canDelete || access.files) && task.hasAttachments),
+      canDelete, hasAttachments: Boolean((canDelete || access.files) && task.attachmentCount),
+      commentCount: access.comments ? task.commentCount : 0,
+      attachmentCount: access.files ? task.attachmentCount : 0,
       checklist: access.checklists ? checklistCounts.get(task.id) || { total: 0, done: 0 } : null,
       members: taskMembers.filter(link => link.task_id === task.id).map(link => link.member_id),
       teams: groups.filter(group => teamIds.has(group) || canEdit)
@@ -271,7 +276,14 @@ export function deleteRole(id, replacement) {
   });
 }
 
+export function protectFounderAccount(id, user) {
+  if (!user.isFounder && get('SELECT 1 FROM workspace_founder WHERE member_id = ?', id)) {
+    fail(403, 'Účet zakladatele může spravovat pouze jeho vlastník.');
+  }
+}
+
 export function saveMember(data, id, user) {
+  if (id) protectFounderAccount(id, user);
   const name = field(data.name, 100, 'Jméno', true);
   const address = email(data.email);
   const role = data.role;
@@ -301,6 +313,7 @@ export function saveMember(data, id, user) {
 }
 
 export function deleteMember(id, user) {
+  protectFounderAccount(id, user);
   if (id === user.id) fail(400, 'Vlastní účet správce tady smazat nejde.');
   return transaction(() => {
     // Původní jméno a ID zachovávají autorství úkolů, komentářů a příloh.
@@ -423,6 +436,13 @@ export function saveTask(data, id, user) {
     run('DELETE FROM task_teams WHERE task_id = ?', id);
     for (const member of members) run('INSERT INTO task_members VALUES (?, ?)', id, member);
     for (const team of teams) run('INSERT INTO task_teams VALUES (?, ?)', id, team);
+    if (!previous && Object.hasOwn(data, 'copyChecklistFrom')) {
+      if (user.role !== 'admin' && (!user.access.checklists || !user.access.addChecklist)) fail(403, 'Tato role nemůže přidávat položky checklistu.');
+      const source = data.copyChecklistFrom;
+      if (!Number.isSafeInteger(source) || source === id || !taskAccess(source, user)) fail(404, 'Původní úkol už není dostupný.');
+      run(`INSERT INTO checklist_items (task_id, title)
+        SELECT ?, title FROM checklist_items WHERE task_id = ? ORDER BY id`, id, source);
+    }
     return { id };
   });
 }

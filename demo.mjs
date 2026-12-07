@@ -7,6 +7,7 @@ export function seedDemo() {
   const add = (name, role = 'member') =>
     run('INSERT INTO members(name, role) VALUES (?, ?)', name, role).lastInsertRowid;
   const admin = add('Tereza Nováková', 'admin');
+  run('INSERT INTO workspace_founder(singleton, member_id) VALUES (1, ?)', admin);
   const adam = add('Adam Dvořák');
   const ema = add('Ema Svobodová');
   const jakub = add('Jakub Černý');
