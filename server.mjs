@@ -8,6 +8,7 @@ import { demo, directory, host, port } from './config.mjs';
 import { db, get, run, transaction } from './database.mjs';
 import { seedDemo } from './demo.mjs';
 import { fail } from './http.mjs';
+import { appRoute } from './public/routes.js';
 import { checkEmail, email, field } from './workspace.mjs';
 
 if (process.argv[2] === '--reset-password') {
@@ -45,6 +46,8 @@ if (process.argv[2] === '--reset-password') {
     '/ui.js': ['ui.js', 'text/javascript; charset=utf-8'],
     '/pages.js': ['pages.js', 'text/javascript; charset=utf-8'],
     '/roles.js': ['roles.js', 'text/javascript; charset=utf-8'],
+    '/routes.js': ['routes.js', 'text/javascript; charset=utf-8'],
+    '/role-policy.js': ['role-policy.js', 'text/javascript; charset=utf-8'],
     '/favicon.svg': ['favicon.svg', 'image/svg+xml']
   };
   const files = new Map(Object.entries(assets).map(([url, [name, type]]) =>
@@ -64,7 +67,7 @@ if (process.argv[2] === '--reset-password') {
           res.end(JSON.stringify(result));
         }
       } else {
-        const file = files.get(path);
+        const file = files.get(path) || (appRoute(path) && files.get('/'));
         if (!file || !['GET', 'HEAD'].includes(req.method)) fail(404, 'Tato stránka neexistuje.');
         res.setHeader('Content-Type', file.type);
         res.end(req.method === 'HEAD' ? undefined : file.content);

@@ -2,6 +2,19 @@ import { avatar, button, colorPicker, empty, esc, icon, input, memberCount, role
 
 const tabs = { appearance: 'Vzhled', permissions: 'Oprávnění', members: 'Členové' };
 const normalized = value => String(value ?? '').normalize('NFD').replace(/\p{M}/gu, '').toLocaleLowerCase('cs').trim();
+const calendarAccess = ['overview', 'calendar', 'showTaskDeadlines', 'showTaskSchedule', 'viewDirectTasks', 'viewTeamTasks'];
+const workAccess = [...calendarAccess, 'tasks', 'changeStatus', 'checklists', 'completeChecklist', 'comments', 'postComments',
+  'files', 'fileOverview', 'downloadFiles', 'uploadFiles', 'removeOwnFiles'];
+export const rolePresets = {
+  coordinator: { name: 'Koordinátor', color: 'indigo', taskScope: 'all', teamScope: 'all',
+    enabled: [...workAccess, 'directory', 'createGroupTasks', 'editOwnGroupTasks', 'editTaskDates', 'editTaskPriority',
+      'setTaskOwner', 'reassignGroupTasks', 'editGroups', 'editGroupMembers', 'addChecklist', 'editChecklist'] },
+  treasurer: { name: 'Pokladník', color: 'teal', taskScope: 'assigned', teamScope: 'related',
+    enabled: [...calendarAccess, 'tasks', 'budget', 'createBudget', 'editBudget', 'setBudgetLimit'] },
+  member: { name: 'Běžný člen', color: 'blue', taskScope: 'assigned', teamScope: 'related', enabled: workAccess },
+  observer: { name: 'Pozorovatel', color: 'slate', taskScope: 'assigned', teamScope: 'related',
+    enabled: [...calendarAccess, 'tasks', 'checklists', 'comments'] }
+};
 
 function search(id, label, query) {
   return `<label class="search role-search">${icon('search')}<input id="${id}" type="search"
@@ -30,6 +43,8 @@ export function rolePermissions(role, query, openSections) {
     return `<details class="role-permissions" data-role-section="${index}" ${term || openSections.has(index) ? 'open' : ''}>
       <summary><span>${title}</span><small data-permission-count>${enabled} z ${entries.length} povoleno</small></summary>
       <fieldset class="role-controls" aria-label="${title}"><p class="muted">${hint}</p>
+        <div class="role-bulk">${button('Povolit vše', 'toggle-role-section', '', 'quiet', `data-section="${index}" data-enable="1" aria-label="Povolit vše v kategorii ${title}"`)}
+          ${button('Zrušit vše', 'toggle-role-section', '', 'quiet', `data-section="${index}" aria-label="Zrušit vše v kategorii ${title}"`)}</div>
         ${matching.map(([key, label]) => `<label class="role-permission-row" for="role-${key}"><span>${label}</span>
           <input type="checkbox" class="role-switch" role="switch" id="role-${key}" name="${key}" ${role[key] ? 'checked' : ''}></label>`).join('')}
       </fieldset>
@@ -43,12 +58,14 @@ export function roleMembers(data, role, query) {
   const assigned = data.members.filter(member => member.role === role.id);
   const match = member => normalized(`${member.name} ${member.email ?? ''}`).includes(term);
   const visible = assigned.filter(match);
-  const candidates = term && role.id !== 'admin' ?
-    data.members.filter(member => member.role !== role.id && member.role !== 'admin' && match(member)) : [];
+  const candidates = data.members.filter(member => member.role !== role.id && match(member));
   const person = (member, buttonHtml) => {
     const currentRole = data.roles.find(other => other.id === member.role);
+    const groups = member.role === role.id && role.createGroupTasks && role.id !== 'admin' ?
+      data.teams.filter(team => team.assigners?.includes(member.id)).map(team => team.name) : null;
     return `<li class="role-person"><div class="role-person-name">${avatar(member)}
-      <div><strong>${esc(member.name)}</strong>${member.email ? `<small>${esc(member.email)}</small>` : ''}</div></div>
+      <div><strong>${esc(member.name)}</strong>${member.email ? `<small>${esc(member.email)}</small>` : ''}
+      ${groups ? `<small>${groups.length ? 'Zadavatel ve skupinách · ' + esc(groups.join(', ')) : 'Zadávání povol v konkrétní skupině'}</small>` : ''}</div></div>
       ${!member.active ? '<span class="label neutral">Neaktivní</span>' : ''}
       <span class="label ${esc(currentRole?.color || 'violet')}">${esc(currentRole?.name || 'Člen')}</span>
       ${buttonHtml}</li>`;
@@ -59,14 +76,31 @@ export function roleMembers(data, role, query) {
     ${visible.length ? `<ul class="role-people">${visible.map(member => person(member,
       role.id !== 'admin' && role.id !== 'member' ? move(member, 'member', 'Přesunout do Člen') : '')).join('')}</ul>` :
       `<p class="muted">${term ? 'Žádný přiřazený člen neodpovídá hledání.' : 'Tato role zatím nemá žádné členy.'}</p>`}
-    ${term && role.id !== 'admin' ? `<h3 class="role-add-title">Členové, které můžeš přesunout do této role</h3>
-      ${candidates.length ? `<ul class="role-people">${candidates.map(member => person(member, move(member, role.id, 'Přiřadit roli'))).join('')}</ul>` :
-        '<p class="muted">Žádní další členové neodpovídají hledání.</p>'}` : ''}`;
+    <h3 class="role-add-title">Ostatní organizátoři</h3>
+    ${candidates.length ? `<ul class="role-people">${candidates.map(member => person(member,
+      role.id !== 'admin' && member.role !== 'admin' ? move(member, role.id, 'Přiřadit roli') : '')).join('')}</ul>` :
+      `<p class="muted">${term ? 'Žádní další členové neodpovídají hledání.' : 'Všichni organizátoři mají tuto roli.'}</p>`}`;
 }
 
 export function rolePreview(visibleSections) {
   return visibleSections.length ? visibleSections.map(label => `<span class="label violet">${esc(label)}</span>`).join('') :
     '<span class="muted">Žádná dostupná část</span>';
+}
+
+export function roleSummary(role) {
+  const scope = !role.tasks && !role.calendar ? '' : role.taskScope === 'all' ? 'Vidí všechny úkoly v povolených částech.' :
+    role.viewDirectTasks && role.viewTeamTasks ? 'Vidí přímo přiřazené úkoly a úkoly svých skupin.' :
+      role.viewDirectTasks ? 'Vidí přímo přiřazené úkoly.' : role.viewTeamTasks ? 'Vidí úkoly svých skupin.' : 'Nemá žádný rozsah úkolů.';
+  const summary = [
+    scope,
+    role.tasks && role.createGroupTasks ? 'Zadává úkoly ve skupinách, kde je označený jako zadavatel.' : '',
+    role.tasks && role.changeStatus ? (role.changeVisibleStatus ? 'Mění stav všech viditelných úkolů.' : 'Mění stav přiřazených úkolů.') : '',
+    role.budget ? [role.createBudget && 'přidávat', role.editBudget && 'upravovat', role.deleteBudget && 'mazat', role.setBudgetLimit && 'měnit limit']
+      .filter(Boolean).join(', ') : ''
+  ];
+  if (role.budget) summary[3] = summary[3] ? `V rozpočtu může ${summary[3]}.` : 'Rozpočet může číst.';
+  return summary.some(Boolean) ? `<ul>${summary.filter(Boolean).map(line => `<li>${esc(line)}</li>`).join('')}</ul>` :
+    '<p class="muted">Tato role zatím nemá žádné pracovní oprávnění.</p>';
 }
 
 export function rolePage(data, role, editor, visibleSections) {
@@ -81,13 +115,16 @@ export function rolePage(data, role, editor, visibleSections) {
     <div id="role-permission-results">${rolePermissions(role, editor.permissionQuery, editor.openSections)}</div>`;
   const appearancePanel = `
     ${builtIn ? '<p class="muted">Správce má přístup ke všem částem včetně správy rolí a účtů.</p>' : `
+      ${!role.id ? select('rolePreset', 'Šablona oprávnění', { '': 'Vyber šablonu', ...Object.fromEntries(
+        Object.entries(rolePresets).map(([id, preset]) => [id, preset.name])) }, editor.preset) : ''}
       ${input('name', 'Název role', role.name, 'text', 'id="role-name" required maxlength="80"')}
       ${colorPicker('Barva role', role.color)}`}
     <section class="role-preview"><h3>Dostupné části Maturáku</h3>
-      <div class="role-preview-items" id="role-preview-items">${rolePreview(visibleSections)}</div></section>
+      <div class="role-preview-items" id="role-preview-items">${rolePreview(visibleSections)}</div>
+      <div id="role-access-summary">${roleSummary(role)}</div></section>
     ${role.id && !builtIn && role.id !== 'member' ? `<div class="role-delete-zone">${button('Smazat roli', 'delete-role', '', 'danger',
       `data-role="${esc(role.id)}"`)}</div>` : ''}`;
-  const memberPanel = `${role.id && !builtIn ? '<p class="muted">Vyhledej člena, kterého chceš do této role přesunout.</p>' : ''}
+  const memberPanel = `
     ${search('role-member-search', 'Hledat jméno nebo e-mail', editor.memberQuery)}
     <div id="role-member-results">${role.id ? roleMembers(data, role, editor.memberQuery) : '<p class="muted">Členy můžeš přidat po uložení nové role.</p>'}</div>`;
   const panels = { appearance: appearancePanel, permissions: builtIn ? '<p>Správce má povolena všechna oprávnění.</p>' : permissionPanel,

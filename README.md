@@ -21,6 +21,7 @@ V **Skupiny → Upravit** může správce jednotlivým členům povolit **Může
 | `demo.mjs` | Fiktivní data pro lokální ukázku. |
 | `public/app.js` | Načítání dat, stav obrazovky, práce s úkoly a obsluha formulářů a tlačítek. |
 | `public/pages.js`, `public/ui.js` | Šablony stránek, popisky a sdílené formulářové prvky. |
+| `public/roles.js` | Rozhraní pro správu rolí, oprávnění a přiřazených členů. |
 | `public/styles.css` | Vzhled jednotlivých částí a rozložení na mobilu. |
 
 ## Spuštění ukázky
@@ -59,6 +60,10 @@ V sekci **Role** může správce změnit výchozí roli Člen nebo založit vlas
 
 V editoru role může správce samostatně povolit zobrazení checklistů, komentářů a příloh. U přiřazených úkolů může povolit změnu stavu, úpravu checklistu, přidávání komentářů, nahrávání a odebírání vlastních příloh. Zadávání a úpravy vlastních zadaných úkolů mají vlastní přepínače a vyžadují oprávnění v dané skupině.
 
+V sekci **Role** vyber roli ze seznamu a přepínej mezi kartami **Vzhled**, **Oprávnění** a **Členové**. Vzhled ukazuje dostupné části Maturáku, oprávnění lze vyhledávat a změny se ukládají společně. V kartě Členové lze vyhledat organizátora podle jména nebo e-mailu a přesunout ho do vybrané role. Každý člen má jednu přístupovou roli.
+
+Při založení role lze vybrat šablonu Koordinátor, Pokladník, Běžný člen nebo Pozorovatel. Zapnutí podřízeného oprávnění zapne i nutné předpoklady. Vypnutí nadřazeného práva vypne závislá práva. Přepínače se také dají měnit po celých kategoriích.
+
 Podrobné volby v editoru rolí jsou rozdělené do rozbalovacích sekcí. U přiřazených úkolů lze zvlášť zobrazit přímé a skupinové přiřazení. Zadavatelům lze samostatně povolit termíny, prioritu, odpovědnou osobu, změnu přiřazení nebo smazání vlastního zadání. Checklist rozlišuje odškrtávání, přidání, přejmenování a smazání. U příloh lze oddělit zobrazení v úkolu, kartu Soubory a stažení.
 
 Správu údajů a členství ve skupinách lze delegovat v rámci rozsahu skupin. Člen s omezeným rozsahem může spravovat skupiny, jejichž je členem. Správa členství vyžaduje viditelný adresář. Správa účtů a rolí, práva zadavatelů v konkrétních skupinách a připojení OneDrivu jsou v rukou správce.
@@ -71,11 +76,15 @@ Data se ukládají do souboru `data/maturak.sqlite`. Proměnná `MATURAK_DB` umo
 
 Přehledy v otevřené kartě kontrolují změny od ostatních členů každých 15 sekund a také při návratu do karty. Při aktualizaci zůstávají rozepsané formuláře otevřené.
 
+Na nástěnce lze na dotykovém zařízení změnit stav tlačítkem na kartě úkolu. Každý detail má vlastní adresu pro sdílení s oprávněnými členy. Prohlížečové tlačítko Zpět vrací na předchozí obrazovku.
+
 V **Nastavení plesu** může správce změnit název, místo, datum a barevný motiv. Datum se zobrazí v přehledu a v kalendáři. Volbu seznamu nebo nástěnky úkolů si aplikace pamatuje v prohlížeči podle účtu.
 
 V kartě **Rozpočet** lze evidovat plánované a skutečné příjmy a výdaje v korunách, používat vlastní kategorie a nastavit limit výdajů. Dokud skutečnou částku neznáte, nechte pole prázdné. V **Rolích** lze samostatně povolit zobrazení, přidávání, úpravu a mazání položek nebo změnu limitu.
 
 Platby lze filtrovat podle toho, zda čekají na zaplacení, nebo jsou zaplacené. Čekající platba může obsahovat už uhrazenou zálohu. Pokud zaplacená položka nemá vyplněnou skutečnou částku, doplní se plánovaná. Po aktualizaci se jako zaplacené označí dosavadní položky, jejichž skutečná částka dosahuje plánované částky.
+
+Částka **Po úhradě čekajících výdajů** odečítá od skutečného salda neuhrazené části čekajících výdajů. Očekávané příjmy do této částky nevstupují.
 
 Ve formulářích skupin a rolí je paleta dvanácti barev. Barva skupiny se používá u skupin a úkolů, barva role v kartách rolí a ve správcovském seznamu členů.
 

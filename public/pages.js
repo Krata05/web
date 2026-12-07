@@ -1,5 +1,8 @@
 import { avatar, budgetDirections, button, empty, esc, eventThemes, fileLink, fileSize, formatMoney,
   icon, longDate, paymentStatuses, select, shortDate, today } from './ui.js';
+import { appPath } from './routes.js';
+
+const calendarKinds = { deadline: 'Deadline', scheduled: 'Termín', prom: 'Ples' };
 
 // Stránky jen vykreslují předaná data. Síťové požadavky a akce obsluhuje app.js.
 export function calendar(month, calendarDay, calendarTasks, showTasks, event, allowExport) {
@@ -18,20 +21,22 @@ export function calendar(month, calendarDay, calendarTasks, showTasks, event, al
   entries.sort((a, b) => a.date.localeCompare(b.date));
   const entriesHtml = values => values.map(({ date, kind, task }) => {
     const opensTask = showTasks && task.id;
-    const tag = opensTask ? 'button' : 'div';
-    const action = opensTask ? `data-action="open-task" data-id="${task.id}"` : '';
-    const label = { deadline: 'Deadline', scheduled: 'Termín', prom: 'Ples' }[kind];
+    const tag = opensTask ? 'a' : 'div';
+    const action = opensTask ? `href="${appPath('tasks', task.id)}" data-action="open-task" data-id="${task.id}"` : '';
     return `<${tag} class="calendar-event ${kind}" ${action} title="${esc(task.title)}">
-      <span>${shortDate(date)} · ${label}</span><strong>${esc(task.title)}</strong></${tag}>`;
+      <span>${shortDate(date)} · ${calendarKinds[kind]}</span><strong>${esc(task.title)}</strong></${tag}>`;
   }).join('');
   const cells = Array.from({ length: Math.ceil((first + count) / 7) * 7 }, (_, i) => {
     const day = i - first + 1;
     if (day < 1 || day > count) return '<div class="calendar-blank" aria-hidden="true"></div>';
     const date = `${prefix}-${String(day).padStart(2, '0')}`;
     const events = entries.filter(entry => entry.date === date);
+    const kinds = Object.keys(calendarKinds).filter(kind => events.some(entry => entry.kind === kind));
     return `<div class="calendar-cell ${date === today() ? 'today' : ''} ${date === calendarDay ? 'chosen' : ''}">
-      <button class="calendar-day" data-action="calendar-day" data-date="${date}" aria-label="${longDate(date)}, ${events.length} položek" aria-pressed="${date === calendarDay}">${day}</button>
-      ${events.length ? '<i class="calendar-dot"></i>' : ''}${entriesHtml(events)}</div>`;
+      <button class="calendar-day" data-action="calendar-day" data-date="${date}" aria-label="${longDate(date)}, ${events.length} položek${kinds.length ?
+        ', ' + kinds.map(kind => calendarKinds[kind]).join(', ') : ''}" aria-pressed="${date === calendarDay}">${day}</button>
+      ${kinds.length ? `<span class="calendar-markers" aria-hidden="true">${kinds.map(kind => `<i class="calendar-dot ${kind}"></i>`).join('')}</span>` : ''}
+      ${entriesHtml(events)}</div>`;
   }).join('');
   const selected = calendarDay ? entries.filter(entry => entry.date === calendarDay) : entries;
   return `<div class="section-intro"><p class="page-description">Termín plesu, plánované termíny a deadliny úkolů.</p>
@@ -43,6 +48,8 @@ export function calendar(month, calendarDay, calendarTasks, showTasks, event, al
         ${button('', 'month-next', 'right', 'icon-button quiet', 'aria-label="Další měsíc"')}
       </div></header>
       <div class="calendar-grid">${['Po', 'Út', 'St', 'Čt', 'Pá', 'So', 'Ne'].map(day => `<div class="weekday">${day}</div>`).join('')}${cells}</div>
+      <div class="calendar-key" aria-hidden="true">${Object.entries(calendarKinds).map(([kind, label]) =>
+        `<span><i class="calendar-dot ${kind}"></i>${label}</span>`).join('')}</div>
       <div class="calendar-agenda ${calendarDay ? 'day-selected' : ''}"><h3>${calendarDay ? longDate(calendarDay) : 'Termíny tento měsíc'}</h3>
         ${selected.length ? entriesHtml(selected) : '<p class="muted">Žádné termíny.</p>'}</div>
     </section>`;
@@ -83,19 +90,26 @@ export function budgetTable(entries, access, direction, query, paymentStatus) {
 
 export function budgetPage({ entries, expenseLimit }, access, direction, query, paymentStatus) {
   const sums = { income: { planned: 0, actual: 0 }, expense: { planned: 0, actual: 0 } };
+  let unpaidExpenses = 0;
   for (const entry of entries) {
     sums[entry.direction].planned += entry.planned;
     sums[entry.direction].actual += entry.actual ?? 0;
+    if (entry.direction === 'expense' && entry.paymentStatus === 'pending') {
+      unpaidExpenses += Math.max(0, entry.planned - (entry.actual ?? 0));
+    }
   }
   const balance = { planned: sums.income.planned - sums.expense.planned, actual: sums.income.actual - sums.expense.actual };
   const remaining = expenseLimit === null ? null : expenseLimit - sums.expense.planned;
   return `<div class="section-intro"><p class="page-description">Plánované a skutečné příjmy a výdaje plesu.</p>
       ${access.createBudget ? button('Přidat položku', 'new-budget', 'plus', 'primary') : ''}</div>
-    <div class="budget-summary">${Object.entries({ Příjmy: sums.income, Výdaje: sums.expense, Saldo: balance }).map(([label, total]) =>
+    <div class="budget-summary">${Object.entries({ Příjmy: sums.income, Výdaje: sums.expense, 'Skutečné saldo': balance }).map(([label, total]) =>
       `<section class="panel budget-stat"><h2>${label}</h2>
         <strong class="${total.actual < 0 ? 'budget-over' : ''}">${formatMoney(total.actual)}</strong>
         <span class="muted">Skutečnost</span>
-        <span class="budget-plan">Plán <b>${formatMoney(total.planned)}</b></span></section>`).join('')}</div>
+        <span class="budget-plan">Plán <b>${formatMoney(total.planned)}</b></span></section>`).join('')}
+      <section class="panel budget-stat"><h2>Po úhradě čekajících výdajů</h2>
+        <strong class="${balance.actual < unpaidExpenses ? 'budget-over' : ''}">${formatMoney(balance.actual - unpaidExpenses)}</strong>
+        <span class="muted">Zbývá uhradit ${formatMoney(unpaidExpenses)}</span></section></div>
     <section class="panel budget-limit"><div><h2>Limit výdajů</h2>
       <p>${expenseLimit === null ? 'Zatím nenastavený' : formatMoney(expenseLimit)}</p>
       ${remaining === null ? '' : `<span class="${remaining < 0 ? 'budget-over' : 'muted'}">${remaining < 0 ?
@@ -160,7 +174,7 @@ export function fileTable(taskFiles, query, canDownload) {
     search ? 'Zkus hledat jiný název souboru nebo úkolu.' : 'Přílohy přidáš v detailu úkolu.', 'file');
   return `<div class="table-wrap"><table class="files-table"><thead><tr><th>Soubor</th><th>Úkol</th><th>Velikost</th><th>Nahráno</th></tr></thead>
     <tbody>${files.map(file => `<tr><td>${fileLink(file.taskId, file, canDownload)}</td><td>
-    <button class="text-button task-name" data-action="open-task" data-id="${file.taskId}">${esc(file.taskTitle)}</button></td>
+    <a class="text-button task-name" href="${appPath('tasks', file.taskId)}" data-action="open-task" data-id="${file.taskId}">${esc(file.taskTitle)}</a></td>
     <td>${fileSize(file.size)}</td><td>${new Intl.DateTimeFormat('cs-CZ', { dateStyle: 'medium', timeZone: 'Europe/Prague' }).format(file.created)}</td></tr>`).join('')}</tbody></table></div>`;
 }
 

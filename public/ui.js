@@ -29,7 +29,7 @@ export const rolePermissionSections = [
     editOwnGroupTasks: 'Upravovat vlastní zadané úkoly', deleteOwnGroupTasks: 'Mazat vlastní zadané úkoly',
     editTaskPriority: 'Nastavovat prioritu při zadávání a úpravě', editTaskDates: 'Nastavovat termín a deadline při zadávání a úpravě',
     setTaskOwner: 'Nastavovat hlavní odpovědnou osobu', reassignGroupTasks: 'Měnit skupiny a řešitele u existujících úkolů'
-  }, hint: 'Přímé a skupinové přiřazení se používá při omezení rozsahu na přiřazené úkoly. Zadávání a správa vlastních zadání vyžadují oprávnění v každé dotčené skupině. Změna stavu ostatních vyžaduje i základní právo měnit stav.' },
+  }, hint: 'Přímé a skupinové přiřazení platí při omezeném rozsahu. Pro zadávání úkolů označ člena v konkrétní skupině jako „Může zadávat úkoly“. Zapnutí role samo nestačí.' },
   { title: 'Checklisty a komentáře', fields: {
     checklists: 'Zobrazovat checklisty a jejich průběh', completeChecklist: 'Odškrtávat položky',
     addChecklist: 'Přidávat položky', editChecklist: 'Přejmenovávat položky', deleteChecklist: 'Mazat položky',

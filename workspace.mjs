@@ -1,14 +1,16 @@
 import { randomBytes } from 'node:crypto';
 import { all, get, roleOptions, run, splitRoleOptions, transaction } from './database.mjs';
 import { fail } from './http.mjs';
+import { toggleRolePermissions, validRolePermissions } from './public/role-policy.js';
 
 const effectiveRole = 'COALESCE(custom_role, role) AS role';
 export const memberFields = `id, name, email, ${effectiveRole}, active, password IS NOT NULL AS hasAccount, must_change AS mustChange`;
 const permissions = ['overview', 'tasks', 'calendar', 'directory', 'comments'];
-const roleColumns = ['name', 'color', ...permissions, 'taskScope', 'teamScope', ...Object.keys(roleOptions), ...Object.keys(splitRoleOptions)];
+const extraPermissions = [...Object.keys(roleOptions), ...Object.keys(splitRoleOptions)];
+const roleColumns = ['name', 'color', ...permissions, 'taskScope', 'teamScope', ...extraPermissions];
 export const adminRole = { id: 'admin', name: 'Správce', color: 'violet', overview: 1, tasks: 1, calendar: 1,
   directory: 1, comments: 1, taskScope: 'all', teamScope: 'all',
-  ...Object.fromEntries([...Object.keys(roleOptions), ...Object.keys(splitRoleOptions)].map(key => [key, 1])) };
+  ...Object.fromEntries(extraPermissions.map(key => [key, 1])) };
 export const statuses = ['todo', 'doing', 'done'];
 const priorities = ['normal', 'high'];
 const colors = ['violet', 'mint', 'peach', 'blue', 'rose', 'red', 'amber', 'lime', 'teal', 'sky', 'indigo', 'slate'];
@@ -152,7 +154,9 @@ export function workspace(user, storage) {
     .map(team => ({ ...team, members: memberships.filter(link => link.team_id === team.id).map(link => link.member_id) })) : [];
   const myTeams = new Set(memberships.filter(link => link.member_id === user.id).map(link => link.team_id));
   const scopedTasks = access.tasks || access.calendar ?
-    all(`SELECT *, ${assignedTask} AS assignedToMe FROM tasks WHERE ${visibleTask} ORDER BY due IS NULL, due, id DESC`,
+    all(`SELECT *, ${assignedTask} AS assignedToMe,
+      EXISTS (SELECT 1 FROM attachments WHERE taskId = tasks.id) AS hasAttachments
+      FROM tasks WHERE ${visibleTask} ORDER BY due IS NULL, due, id DESC`,
       user.id, user.id, user.id, ...taskVisibility(user)) : [];
   const calendarTasks = access.calendar ? termsInCalendar(scopedTasks, access) : [];
   const taskTeams = access.tasks ? all('SELECT * FROM task_teams') : [];
@@ -178,9 +182,10 @@ export function workspace(user, storage) {
     const groups = taskTeams.filter(link => link.task_id === task.id).map(link => link.team_id);
     const ownGroupTask = ownsGroupTask(task, groups, user, grants);
     const canEdit = admin || Boolean(access.editOwnGroupTasks && ownGroupTask);
+    const canDelete = admin || Boolean(access.deleteOwnGroupTasks && ownGroupTask);
     return {
       ...task, canEdit, canChangeStatus: canChangeTaskStatus(user, task),
-      canDelete: admin || Boolean(access.deleteOwnGroupTasks && ownGroupTask),
+      canDelete, hasAttachments: Boolean((canDelete || access.files) && task.hasAttachments),
       checklist: access.checklists ? checklistCounts.get(task.id) || { total: 0, done: 0 } : null,
       members: taskMembers.filter(link => link.task_id === task.id).map(link => link.member_id),
       teams: groups.filter(group => teamIds.has(group) || canEdit)
@@ -213,15 +218,25 @@ export function saveRole(data, id) {
       if (Object.hasOwn(data, key)) return Number(data[key] === true);
       return previous?.[key] ?? (Object.hasOwn(data, source) ? Number(data[source] === true) : roleOptions[source]);
     })];
+  const raw = Object.fromEntries(roleColumns.map((key, index) => [key, fields[index]]));
+  const keys = [...permissions, ...extraPermissions];
+  const enabled = keys.filter(key => data[key] === true && !previous?.[key]);
+  const disabled = keys.filter(key => data[key] === false && previous?.[key]);
+  const withDependencies = toggleRolePermissions(raw, enabled, true);
+  let validatedRole = toggleRolePermissions(withDependencies, disabled, false);
+  if (previous && data.teamScope === 'none' && previous.teamScope !== 'none') {
+    validatedRole = validRolePermissions({ ...validatedRole, teamScope: 'none' });
+  }
+  const values = roleColumns.map(key => validatedRole[key]);
   if (id) {
     const expected = Object.hasOwn(data, 'version') ? version(data.version) : previous.version;
     const updated = run(`UPDATE roles SET ${roleColumns.map(key => `${key} = ?`).join(', ')}, version = version + 1
-      WHERE id = ? AND version = ?`, ...fields, id, expected);
+      WHERE id = ? AND version = ?`, ...values, id, expected);
     if (!updated.changes) fail(409, 'Roli mezitím někdo upravil. Načtěte její aktuální nastavení.');
     return { id };
   }
   const newId = `role-${randomBytes(12).toString('hex')}`;
-  run(`INSERT INTO roles (id, ${roleColumns.join(', ')}) VALUES (?, ${roleColumns.map(() => '?').join(', ')})`, newId, ...fields);
+  run(`INSERT INTO roles (id, ${roleColumns.join(', ')}) VALUES (?, ${roleColumns.map(() => '?').join(', ')})`, newId, ...values);
   return { id: newId };
 }
 
