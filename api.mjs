@@ -9,7 +9,7 @@ import { all, get, run } from './database.mjs';
 import { body, fail } from './http.mjs';
 import { readPolls, removePoll, resolveFormLink, savePoll } from './polls.mjs';
 import { canChangeTaskStatus, canContribute, canDeleteTask, canManageTeam, changeMemberRole, deleteMember, deleteRole, field, option,
-  saveEvent, saveManagedTeam, saveMember, saveRole, saveTask, statuses, taskAccess, taskFiles, workspace } from './workspace.mjs';
+  overviewFiles, saveEvent, saveManagedTeam, saveMember, saveRole, saveTask, statuses, taskAccess, workspace } from './workspace.mjs';
 
 function checklist(taskId, permissions) {
   return { items: all('SELECT id, title, done FROM checklist_items WHERE task_id = ? ORDER BY id', taskId),
@@ -75,7 +75,7 @@ function memberPreview(req, res, path, actor, token) {
   const member = activeMember(Number(route[1]));
   if (!member) fail(404, 'Aktivní člen už není dostupný.');
   if (route[2] === 'workspace') return readWorkspace(member);
-  if (route[2] === 'files') return taskFiles(member);
+  if (route[2] === 'files') return overviewFiles(member);
   if (route[5]) return handleAttachments(req, res, token, member, 'teams', Number(route[5]));
   const id = Number(route[3]);
   if (route[4] === 'checklist') return handleChecklist(req, token, id, 0, member);
@@ -162,7 +162,7 @@ export async function api(req, res, url) {
     }
     return saveBudgetEntry(data, id);
   }
-  if (path === '/api/files' && method === 'GET') return taskFiles(user);
+  if (path === '/api/files' && method === 'GET') return overviewFiles(user);
   if (path === '/api/onedrive/connect' && method === 'POST') {
     if (user.role !== 'admin') fail(403, 'OneDrive může připojit správce.');
     return beginOneDrive(res, token);

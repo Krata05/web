@@ -38,7 +38,7 @@ let backgroundRefresh;
 const isAdmin = () => user?.role === 'admin';
 const item = (collection, id) => data[collection].find(record => record.id === id);
 const canCreateTasks = () => isAdmin() || (user.access.createGroupTasks && data.taskCreationTeams.length > 0);
-let taskFiles = [];
+let overviewFiles = [];
 let searchFiles = [];
 let rolePreviewState;
 const initialForms = new WeakMap();
@@ -78,7 +78,9 @@ async function api(path, method = 'GET', payload, signal) {
     const memberId = rolePreviewState?.memberId;
     const requestPath = memberId ? `/member-preview/${memberId}${path}` : path;
     const result = await request(requestPath, method, payload, signal);
-    if (rolePreviewState && !memberId && path === '/files') return result.filter(file => item('tasks', file.taskId));
+    if (rolePreviewState && !memberId && path === '/files') {
+      return result.filter(file => file.teamId ? teamFilesVisible(item('teams', file.teamId)) : item('tasks', file.taskId));
+    }
     return result;
   } catch (error) {
     if (error.status === 401 && user && path !== '/login') {
@@ -108,7 +110,7 @@ async function choosePage(next) {
     notify('Tato část pro vaši roli není dostupná.');
     return false;
   }
-  taskFiles = next === 'files' ? await api('/files') : [];
+  overviewFiles = next === 'files' ? await api('/files') : [];
   routedTask = 0;
   page = next;
   query = '';
@@ -134,7 +136,7 @@ async function showLocation() {
   const task = item('tasks', route.task);
   routedTask = task ? task.id : 0;
   if (dialog.open) dialog.close();
-  taskFiles = page === 'files' ? await api('/files') : [];
+  overviewFiles = page === 'files' ? await api('/files') : [];
   if (!routedTask) writeRoute('replaceState', appPath(page));
   render();
   if (routedTask) await openTask(routedTask);
@@ -270,7 +272,7 @@ function renderPage() {
     case 'polls': return pollsPage(data.polls, user.access);
     case 'budget': return budgetPage(data.budget, user.access, budgetDirection, query, budgetPaymentStatus);
     case 'teams': return teamPage(data, isAdmin(), canSee('tasks'));
-    case 'files': return filePage(taskFiles, query, user.access.downloadFiles && !rolePreviewState);
+    case 'files': return filePage(overviewFiles, query, rolePreviewState ? {} : user.access);
     case 'members': return memberPage(data, user, isAdmin(), !rolePreviewState && Boolean(user.isFounder));
     case 'roles': {
       const role = selectedRole();
@@ -340,8 +342,12 @@ function overview() {
   const date = today();
   const nearest = open.filter(task => task.due).sort((a, b) => a.due.localeCompare(b.due));
   const overdue = nearest.filter(task => task.due < date);
-  const own = open.filter(task => task.directlyAssignedToMe)
-    .sort((a, b) => (a.due || '9999').localeCompare(b.due || '9999')).slice(0, 4);
+  const myOpen = open.filter(task => task.assignedToMe)
+    .sort((a, b) => (a.due || '9999').localeCompare(b.due || '9999'));
+  const own = myOpen.filter(task => task.directlyAssignedToMe).slice(0, 4);
+  // Úkol zobrazený v osobním přehledu nemusíme znovu vypisovat mezi týmovými.
+  const ownIds = new Set(own.map(task => task.id));
+  const myTeamTasks = myOpen.filter(task => task.assignedThroughMyTeam && !ownIds.has(task.id)).slice(0, 4);
   const days = event.date ? (Date.parse(event.date) - Date.parse(date)) / 86_400_000 : NaN;
   const dayWord = { one: 'den', few: 'dny', other: 'dní' }[new Intl.PluralRules('cs').select(days)];
   const countdown = days > 0 ? `Zbývá ${days} ${dayWord}` : days === 0 ? 'Dnes je den plesu!' : 'Proběhlo';
@@ -371,9 +377,14 @@ function overview() {
       <span class="stat-icon ${color}">${icon(symbol)}</span><strong>${count}</strong><span>${label}</span>
     </button>`).join('')}</div>` : ''}
   <div class="dashboard-grid ${canSee('tasks') ? '' : 'dashboard-no-tasks'}">
-    ${canSee('tasks') ? `<section class="panel overview-tasks"><header class="panel-head"><h2>Moje nejbližší úkoly</h2>
-      ${button('Všechny úkoly', 'nav', '', 'quiet', 'data-page="tasks"')}</header>${own.length ? table(own) :
-      empty('Nemáš přímo přiřazené otevřené úkoly', '', 'checklist')}</section>` : ''}
+    ${canSee('tasks') ? `<div class="dashboard-main">
+      <section class="panel overview-tasks"><header class="panel-head"><h2>Moje nejbližší úkoly</h2>
+        ${button('Všechny úkoly', 'nav', '', 'quiet', 'data-page="tasks"')}</header>${own.length ? table(own) :
+        empty('Nemáš přímo přiřazené otevřené úkoly', '', 'checklist')}</section>
+      <section class="panel overview-tasks"><header class="panel-head"><h2>Úkoly mých skupin</h2>
+        ${button('Zobrazit všechny', 'view-team-tasks', '', 'quiet')}</header>${myTeamTasks.length ? table(myTeamTasks) :
+        empty('Tvoje skupiny nemají další otevřené úkoly', '', 'layers')}</section>
+    </div>` : ''}
     <aside class="dashboard-side">
       ${canSee('tasks') ? `<section class="panel overview-tasks"><header class="panel-head"><h2>Nejbližší termíny týmu</h2></header>
         ${nearest.filter(task => task.due >= date).slice(0, 4).map(task => `<div class="team-deadline">${taskLink(task)}<time datetime="${task.due}">${shortDate(task.due)}</time></div>`).join('') ||
@@ -394,6 +405,7 @@ function filteredTasks() {
     (!search || `${task.title} ${task.description}`.toLocaleLowerCase('cs').includes(search)) &&
     (!groupFilter || task.teams.includes(Number(groupFilter))) &&
     (scope === 'all' || (scope === 'done' && task.status === 'done') ||
+      (scope === 'my-teams' && task.assignedThroughMyTeam && task.status !== 'done') ||
       (scope === 'mine' && task.assignedToMe)));
 }
 
@@ -436,7 +448,7 @@ function taskPage() {
   return `<p class="page-description">Zadání, řešitelé a termíny pro přípravu plesu.</p>
     <div class="toolbar">
       <label class="search">${icon('search')}<input id="task-search" type="search" aria-label="Hledat úkol" placeholder="Hledat úkol" value="${esc(query)}"></label>
-      <select id="task-scope" aria-label="Zobrazit úkoly">${options({ all: 'Všechny úkoly', mine: 'Moje úkoly', done: 'Hotové úkoly' }, scope)}</select>
+      <select id="task-scope" aria-label="Zobrazit úkoly">${options({ all: 'Všechny úkoly', mine: 'Moje úkoly', 'my-teams': 'Otevřené úkoly mých skupin', done: 'Hotové úkoly' }, scope)}</select>
       ${canSee('teams') ? `<select id="task-group" aria-label="Filtrovat podle skupiny">${options(Object.fromEntries([['', 'Všechny skupiny'], ...data.teams.map(team => [team.id, team.name])]), groupFilter, true)}</select>` : ''}
       <div class="segmented" aria-label="Zobrazení úkolů">${button('Nástěnka', 'view', 'board', view === 'board' ? 'active' : '', `data-view="board" aria-pressed="${view === 'board'}"`)}
       ${button('Seznam', 'view', 'list', view === 'list' ? 'active' : '', `data-view="list" aria-pressed="${view === 'list'}"`)}</div>
@@ -494,14 +506,20 @@ function clickedBackdrop(event) {
   return event.clientX < left || event.clientX > right || event.clientY < top || event.clientY > bottom;
 }
 
-function taskPeople(teams, selectedOwner, selectedMembers, canReassign) {
-  const allowed = isAdmin() ? null : new Set(data.taskCreationTeams
+function taskPeople(teams, selectedOwner, selectedMembers, canReassign, keepExistingOwner = false) {
+  const admin = isAdmin();
+  const teamMembers = new Set((admin ? data.teams : data.taskCreationTeams)
     .filter(team => teams.includes(team.id)).flatMap(team => team.members));
-  const eligible = data.members.filter(member => allowed ? member.active && allowed.has(member.id) :
-    member.active || member.id === selectedOwner || selectedMembers.includes(member.id));
-  const owners = eligible.filter(member => member.active || selectedOwner === member.id)
+  const eligible = data.members.filter(member => admin ?
+    member.active || member.id === selectedOwner || selectedMembers.includes(member.id) :
+    member.active && teamMembers.has(member.id));
+  const owners = eligible.filter(member => (member.active || selectedOwner === member.id) &&
+    (!teams.length || teamMembers.has(member.id)))
     .map(member => [member.id, member.name + (member.active ? '' : ' (neaktivní)')]);
+  // Starší přiřazení zachováme při úpravě jiných údajů. Zakázaná volba se z formuláře neodesílá.
+  const existingOwner = keepExistingOwner && selectedOwner && !owners.some(([id]) => id === selectedOwner) && item('members', selectedOwner);
   return `${user.access.setTaskOwner ? `<label class="field"><span>Hlavní odpovědná osoba</span><select name="ownerId">
+    ${existingOwner ? `<option disabled selected>${esc(existingOwner.name)} (stávající přiřazení)</option>` : ''}
     ${options(Object.fromEntries([['', 'Bez odpovědné osoby'], ...owners]), selectedOwner ?? '', true)}</select></label>` : ''}
     ${canReassign ? picks('members', 'Další řešitelé', eligible, selectedMembers) : ''}`;
 }
@@ -523,7 +541,7 @@ function editTask(task = {}, status = 'todo') {
     ${canReassign ? `<input type="hidden" name="includeAssignments" value="1">
       ${!isAdmin() ? '<p class="muted">Vyber skupinu, ve které smíš zadávat úkoly. Řešitele vyber z jejích členů.</p>' : ''}
       ${picks('teams', 'Skupiny', availableTeams, teams)}` : ''}
-    <div class="task-people">${taskPeople(teams, task.owner_id, task.members || [], canReassign)}</div>`, task.id ? 'Uložit změny' : 'Vytvořit úkol'));
+    <div class="task-people">${taskPeople(teams, task.owner_id, task.members || [], canReassign, Boolean(task.id))}</div>`, task.id ? 'Uložit změny' : 'Vytvořit úkol'));
 }
 
 function teamMembersForm(team) {
@@ -992,7 +1010,7 @@ async function sendPasswordMail(fields) {
 
 async function refreshWorkspace() {
   await pullWorkspace();
-  taskFiles = page === 'files' ? await api('/files') : [];
+  overviewFiles = page === 'files' ? await api('/files') : [];
   render();
 }
 
@@ -1009,14 +1027,14 @@ async function refreshInBackground() {
     const showFiles = visiblePage(workspace.user) === 'files';
     const files = showFiles ? await api('/files', 'GET', undefined, signal) : [];
     if (signal.aborted || document.hidden || dragTask || user !== currentUser || page !== currentPage) return;
-    if (JSON.stringify(workspace) === JSON.stringify(data) && JSON.stringify(files) === JSON.stringify(taskFiles)) return;
+    if (JSON.stringify(workspace) === JSON.stringify(data) && JSON.stringify(files) === JSON.stringify(overviewFiles)) return;
     const focused = document.activeElement;
     const focusId = app.contains(focused) ? focused.id : '';
     const samePage = visiblePage(workspace.user) === page;
     if (samePage && focused?.tagName === 'SELECT') return;
     const taskId = routedTask || Number(/^task-(\d+)$/.exec(modalType)?.[1] || 0);
     applyWorkspace(workspace);
-    taskFiles = files;
+    overviewFiles = files;
     if (taskId && !item('tasks', taskId)) {
       dialog.close();
       notify('Úkol už není dostupný.');
@@ -1079,25 +1097,25 @@ async function startMemberPreview(id) {
 
 function enterPreview(workspace, memberId) {
   backgroundRefresh?.abort();
-  rolePreviewState = { data, user, page, taskFiles, roleEditor, memberId };
+  rolePreviewState = { data, user, page, overviewFiles, roleEditor, memberId };
   data = workspace;
   user = { ...data.user, mustChange: false };
   roleEditor = newRoleEditor();
   page = canSee('overview') ? 'overview' : visiblePage(user);
-  taskFiles = [];
+  overviewFiles = [];
   mobileOpen = false;
   writeRoute('replaceState', appPath(page));
   render();
   const preview = rolePreviewState;
   if (page === 'files') void api('/files').then(files => {
-    if (rolePreviewState === preview && page === 'files') { taskFiles = files; render(); }
+    if (rolePreviewState === preview && page === 'files') { overviewFiles = files; render(); }
   }).catch(error => notify(error.message));
 }
 
 function stopRolePreview() {
   if (!rolePreviewState) return;
   const { memberId } = rolePreviewState;
-  ({ data, user, page, taskFiles, roleEditor } = rolePreviewState);
+  ({ data, user, page, overviewFiles, roleEditor } = rolePreviewState);
   rolePreviewState = null;
   routedTask = 0;
   if (dialog.open) dialog.close();
@@ -1136,7 +1154,7 @@ function renderGlobalSearch() {
   const sections = [
     ['tasks', data.tasks.map(task => [task.id, task.title, task.description])],
     ['budget', (data.budget?.entries ?? []).map(row => [row.id, row.title, `${row.category} ${row.note}`])],
-    ['files', searchFiles.map(file => [file.id, file.name, file.taskTitle])],
+    ['files', searchFiles.map(file => [file.teamId ? `team-${file.id}` : file.id, file.name, file.teamName ?? file.taskTitle])],
     ['members', data.members.filter(member => isAdmin() || member.active).map(member => [member.id, member.name, member.email])]
   ];
   output.innerHTML = sections.filter(([section]) => canSee(section)).map(([section, entries]) => {
@@ -1251,6 +1269,7 @@ document.addEventListener('click', async event => {
       case 'stop-role-preview': stopRolePreview(); break;
       case 'menu': mobileOpen = !mobileOpen; render(); break;
       case 'view-done': if (await choosePage('tasks')) { scope = 'done'; render(); } break;
+      case 'view-team-tasks': if (await choosePage('tasks')) { scope = 'my-teams'; render(); } break;
       case 'view':
         view = nextView;
         try { localStorage.setItem(`maturak-task-view-${user.id}`, view); } catch { /* Volba platí pro tuto návštěvu. */ }
@@ -1517,7 +1536,7 @@ document.addEventListener('click', async event => {
         roleEditor = newRoleEditor();
         page = 'overview';
         data = { teams: [], members: [], tasks: [], calendarTasks: [], roles: [] };
-        taskFiles = [];
+        overviewFiles = [];
         render();
         break;
       case 'profile':
@@ -1594,7 +1613,7 @@ document.addEventListener('input', event => {
   }
   if (event.target.id === 'file-search') {
     query = event.target.value;
-    document.querySelector('#file-results').innerHTML = fileTable(taskFiles, query, user.access.downloadFiles && !rolePreviewState);
+    document.querySelector('#file-results').innerHTML = fileTable(overviewFiles, query, rolePreviewState ? {} : user.access);
   }
   if (event.target.id === 'budget-search') {
     query = event.target.value;
@@ -1649,7 +1668,7 @@ document.addEventListener('change', async event => {
     grant.disabled = !control.checked;
     if (!control.checked) grant.checked = false;
   }
-  if (!isAdmin() && control.name === 'teams' && control.form?.dataset.form === 'tasks') {
+  if (control.name === 'teams' && control.form?.dataset.form === 'tasks') {
     const fields = new FormData(control.form);
     control.form.querySelector('.task-people').innerHTML = taskPeople(fields.getAll('teams').map(Number),
       Number(fields.get('ownerId')) || null, fields.getAll('members').map(Number), true);

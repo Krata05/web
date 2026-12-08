@@ -152,7 +152,7 @@ progress { display: block; width: 100%; }
 .blue { background: #e6efff; color: #2b58a2; }
 .neutral { background: #eeedf3; color: #5b566d; }
 .dashboard-grid { display: grid; grid-template-columns: minmax(0, 2.35fr) minmax(234px, 1fr); gap: 15px; align-items: start; }
-.dashboard-side { display: grid; gap: 15px; }
+.dashboard-main, .dashboard-side { display: grid; grid-template-columns: minmax(0, 1fr); gap: 15px; }
 .dashboard-no-tasks { grid-template-columns: minmax(0, 1fr); }
 .progress-panel { padding: 18px; }
 .progress-label { display: flex; gap: 10px; align-items: baseline; justify-content: space-between; margin: 13px 0 8px; }

@@ -138,19 +138,27 @@ export function canManageTeam(user, id, permission) {
   return managesTeam(user, Boolean(get('SELECT 1 FROM team_members WHERE team_id = ? AND member_id = ?', id, user.id)), permission);
 }
 
+const teamFileMembership = `EXISTS (SELECT 1 FROM team_members WHERE team_id = teams.id AND member_id = ?)`;
+
 export function teamFileAccess(id, user) {
   const scope = user.access.teamScope;
   if (scope === 'none') return null;
-  const team = get(`SELECT EXISTS (SELECT 1 FROM team_members WHERE team_id = teams.id AND member_id = ?) AS assignedToMe
+  const team = get(`SELECT ${teamFileMembership} AS assignedToMe
     FROM teams WHERE id = ?`, user.id, id);
   return team && (scope === 'all' || team.assignedToMe) ? team : null;
 }
 
-export function taskFiles(user) {
-  if (!user.access.tasks || !user.access.files || !user.access.fileOverview) fail(403, 'Tato role nemá přístup k přehledu souborů.');
-  return all(`SELECT attachments.id, attachments.name, size, created, taskId, tasks.title AS taskTitle
+export function overviewFiles(user) {
+  const { access } = user;
+  if (!access.tasks || !access.files || !access.fileOverview) fail(403, 'Tato role nemá přístup k přehledu souborů.');
+  const taskFiles = all(`SELECT attachments.id, attachments.name, size, created, taskId, tasks.title AS taskTitle
     FROM attachments JOIN tasks ON tasks.id = attachments.taskId
-    WHERE ${visibleTask} ORDER BY created DESC`, ...taskVisibility(user));
+    WHERE ${visibleTask}`, ...taskVisibility(user));
+  const groupFiles = access.groupFiles && access.teamScope !== 'none' ?
+    all(`SELECT team_attachments.id, team_attachments.name, size, created, teamId, teams.name AS teamName
+      FROM team_attachments JOIN teams ON teams.id = team_attachments.teamId
+      WHERE (? = 'all' OR ${teamFileMembership})`, access.teamScope, user.id) : [];
+  return [...taskFiles, ...groupFiles].sort((a, b) => b.created - a.created || a.id.localeCompare(b.id));
 }
 
 export function workspace(user, storage) {
@@ -403,6 +411,8 @@ export function saveTask(data, id, user) {
         !get('SELECT id FROM members WHERE id = ? AND (active = 1 OR id = ?)', owner, previous?.owner_id ?? null))) {
       fail(400, 'Vyberte aktivního člena jako odpovědnou osobu.');
     }
+    const teamsChanged = !sameMembers(oldTeams, teams);
+    const ownerChanged = owner !== (previous?.owner_id ?? null);
     // Zadavatel skupiny může použít pouze povolené skupiny a jejich aktivní členy.
     if (user.role !== 'admin') {
       if (!id && !user.access.createGroupTasks) fail(403, 'Tato role nemůže zadávat úkoly.');
@@ -411,11 +421,10 @@ export function saveTask(data, id, user) {
       if (id && (!user.access.editOwnGroupTasks || !ownsGroupTask(previous, oldTeams, user, grants))) {
         fail(403, 'Můžete upravovat vlastní úkoly ve skupinách, ve kterých smíte zadávat.');
       }
-      const teamsChanged = !sameMembers(oldTeams, teams);
       if (id && !user.access.reassignGroupTasks && (teamsChanged || !sameMembers(oldMembers, members))) {
         fail(403, 'Tato role nemůže měnit přiřazené skupiny ani řešitele.');
       }
-      if (!user.access.setTaskOwner && owner !== (previous?.owner_id ?? null)) fail(403, 'Tato role nemůže měnit odpovědnou osobu.');
+      if (!user.access.setTaskOwner && ownerChanged) fail(403, 'Tato role nemůže měnit odpovědnou osobu.');
       if (!user.access.editTaskPriority && priority !== (previous?.priority ?? 'normal')) fail(403, 'Tato role nemůže měnit prioritu.');
       if (!user.access.editTaskDates && (due !== (previous?.due ?? null) || scheduled !== (previous?.scheduled ?? null))) {
         fail(403, 'Tato role nemůže měnit termíny úkolu.');
@@ -423,10 +432,13 @@ export function saveTask(data, id, user) {
       const eligible = new Set(teams.flatMap(team => all(`
         SELECT member_id FROM team_members JOIN members ON members.id = member_id
         WHERE team_id = ? AND active = 1`, team).map(link => link.member_id)));
-      if ((owner !== null && (teamsChanged || owner !== previous?.owner_id) && !eligible.has(owner)) ||
+      if ((owner !== null && (teamsChanged || ownerChanged) && !eligible.has(owner)) ||
           members.some(member => (teamsChanged || !oldMembers.includes(member)) && !eligible.has(member))) {
         fail(403, 'Přiřazujte úkol pouze aktivním členům vybraných skupin.');
       }
+    } else if (owner !== null && teams.length && (teamsChanged || ownerChanged) &&
+        !all('SELECT team_id FROM team_members WHERE member_id = ?', owner).some(link => teams.includes(link.team_id))) {
+      fail(400, 'Odpovědná osoba musí být členem některé z vybraných skupin.');
     }
     const previousStatus = previous?.status ?? 'todo';
     const status = Object.hasOwn(data, 'status') ? option(data.status, statuses, 'Stav') : previousStatus;

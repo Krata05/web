@@ -199,21 +199,26 @@ export function passwordMailForm(members, selectedId, demo) {
         '<p class="muted">Žádní členové k výběru.</p>'}</fieldset>`).join(''), 'Odeslat vybraným');
 }
 
-export function fileTable(taskFiles, query, canDownload) {
+export function fileTable(overviewFiles, query, access) {
   const search = query.trim().toLocaleLowerCase('cs');
-  const files = taskFiles.filter(file => `${file.name} ${file.taskTitle}`.toLocaleLowerCase('cs').includes(search));
+  const files = overviewFiles.filter(file => `${file.name} ${file.teamName ?? file.taskTitle}`.toLocaleLowerCase('cs').includes(search));
   if (!files.length) return empty(search ? 'Žádná shoda' : 'Zatím bez souborů',
-    search ? 'Zkus hledat jiný název souboru nebo úkolu.' : 'Přílohy přidáš v detailu úkolu.', 'file');
-  return `<div class="table-wrap"><table class="files-table"><thead><tr><th>Soubor</th><th>Úkol</th><th>Velikost</th><th>Nahráno</th></tr></thead>
-    <tbody>${files.map(file => `<tr id="file-row-${file.id}" tabindex="-1"><td>${fileLink(file.taskId, file, canDownload)}</td><td>
-    <a class="text-button task-name" href="${appPath('tasks', file.taskId)}" data-action="open-task" data-id="${file.taskId}">${esc(file.taskTitle)}</a></td>
-    <td>${fileSize(file.size)}</td><td>${new Intl.DateTimeFormat('cs-CZ', { dateStyle: 'medium', timeZone: 'Europe/Prague' }).format(file.created)}</td></tr>`).join('')}</tbody></table></div>`;
+    search ? 'Zkus hledat jiný název souboru, úkolu nebo skupiny.' : 'Přílohy najdeš v detailu úkolu nebo skupiny.', 'file');
+  const date = new Intl.DateTimeFormat('cs-CZ', { dateStyle: 'medium', timeZone: 'Europe/Prague' });
+  return `<div class="table-wrap"><table class="files-table"><thead><tr><th>Soubor</th><th>Umístění</th><th>Velikost</th><th>Nahráno</th></tr></thead>
+    <tbody>${files.map(file => {
+      const source = file.teamId ? `<span class="muted">Skupina · </span><button type="button" class="text-button task-name" data-action="team-files" data-id="${file.teamId}">${esc(file.teamName)}</button>` :
+        `<span class="muted">Úkol · </span><a class="text-button task-name" href="${appPath('tasks', file.taskId)}" data-action="open-task" data-id="${file.taskId}">${esc(file.taskTitle)}</a>`;
+      const link = file.teamId ? fileLink(file.teamId, file, access.downloadGroupFiles, 'teams') : fileLink(file.taskId, file, access.downloadFiles);
+      return `<tr id="file-row-${file.teamId ? 'team-' : ''}${file.id}" tabindex="-1"><td>${link}</td><td>${source}</td>
+        <td>${fileSize(file.size)}</td><td>${date.format(file.created)}</td></tr>`;
+    }).join('')}</tbody></table></div>`;
 }
 
-export function filePage(taskFiles, query, canDownload) {
-  return `<p class="page-description">Přílohy ze všech úkolů, ke kterým máš přístup.</p>
-    <div class="toolbar"><label class="search">${icon('search')}<input id="file-search" type="search" aria-label="Hledat soubor nebo úkol" placeholder="Hledat soubor nebo úkol" value="${esc(query)}"></label></div>
-    <section class="panel" id="file-results">${fileTable(taskFiles, query, canDownload)}</section>`;
+export function filePage(overviewFiles, query, access) {
+  return `<p class="page-description">Přílohy z úkolů a skupin, ke kterým máš přístup.</p>
+    <div class="toolbar"><label class="search">${icon('search')}<input id="file-search" type="search" aria-label="Hledat soubor, úkol nebo skupinu" placeholder="Hledat soubor, úkol nebo skupinu" value="${esc(query)}"></label></div>
+    <section class="panel" id="file-results">${fileTable(overviewFiles, query, access)}</section>`;
 }
 
 export function storagePage({ connected, configured }, demo) {
