@@ -71,6 +71,13 @@ db.exec(`
     created INTEGER NOT NULL
   );
   CREATE INDEX IF NOT EXISTS attachments_task ON attachments(taskId);
+  CREATE TABLE IF NOT EXISTS team_attachments (
+    id TEXT PRIMARY KEY, teamId INTEGER NOT NULL REFERENCES teams(id) ON DELETE RESTRICT,
+    uploader INTEGER NOT NULL REFERENCES members(id),
+    name TEXT NOT NULL, size INTEGER NOT NULL, driveId TEXT NOT NULL, itemId TEXT NOT NULL,
+    created INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS attachments_team ON team_attachments(teamId);
   CREATE TABLE IF NOT EXISTS event_settings (
     singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
     name TEXT NOT NULL, date TEXT, venue TEXT NOT NULL, theme TEXT NOT NULL,
@@ -108,7 +115,8 @@ export const roleOptions = {
   changeVisibleStatus: 0, editTaskDates: 1, editTaskPriority: 1, setTaskOwner: 1, reassignGroupTasks: 1,
   deleteOwnGroupTasks: 0, fileOverview: 1, downloadFiles: 1, removeOtherFiles: 0,
   createGroups: 0, editGroups: 0, editGroupMembers: 0, deleteGroups: 0, viewMemberEmails: 0, editEvent: 0,
-  calendarExport: 0, polls: 0, createPolls: 0, managePolls: 0
+  calendarExport: 0, polls: 0, createPolls: 0, managePolls: 0,
+  groupFiles: 0, downloadGroupFiles: 0, uploadGroupFiles: 0, removeOwnGroupFiles: 0, removeOtherGroupFiles: 0
 };
 // Při rozdělení existujícího práva začnou nové volby se stejnou hodnotou.
 export const splitRoleOptions = {
@@ -178,6 +186,10 @@ transaction(() => {
   run(`INSERT OR IGNORE INTO roles (id, name, overview, tasks, calendar, directory, comments, taskScope, teamScope)
        VALUES ('member', 'Člen', 1, 1, 1, 0, 1, 'assigned', 'related')`);
   if (!roleColumns.has('polls')) run("UPDATE roles SET polls = 1 WHERE id = 'member'");
+  if (!roleColumns.has('groupFiles')) {
+    run(`UPDATE roles SET groupFiles = 1, downloadGroupFiles = 1, uploadGroupFiles = 1, removeOwnGroupFiles = 1
+      WHERE id = 'member' AND teamScope != 'none'`);
+  }
   run("INSERT OR IGNORE INTO event_settings (singleton, name, venue, theme) VALUES (1, 'Maturitní ples', '', 'violet')");
   run('INSERT OR IGNORE INTO budget_settings (singleton) VALUES (1)');
 });

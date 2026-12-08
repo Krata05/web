@@ -138,6 +138,14 @@ export function canManageTeam(user, id, permission) {
   return managesTeam(user, Boolean(get('SELECT 1 FROM team_members WHERE team_id = ? AND member_id = ?', id, user.id)), permission);
 }
 
+export function teamFileAccess(id, user) {
+  const scope = user.access.teamScope;
+  if (scope === 'none') return null;
+  const team = get(`SELECT EXISTS (SELECT 1 FROM team_members WHERE team_id = teams.id AND member_id = ?) AS assignedToMe
+    FROM teams WHERE id = ?`, user.id, id);
+  return team && (scope === 'all' || team.assignedToMe) ? team : null;
+}
+
 export function taskFiles(user) {
   if (!user.access.tasks || !user.access.files || !user.access.fileOverview) fail(403, 'Tato role nemá přístup k přehledu souborů.');
   return all(`SELECT attachments.id, attachments.name, size, created, taskId, tasks.title AS taskTitle

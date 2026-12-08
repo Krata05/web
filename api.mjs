@@ -1,4 +1,5 @@
-import { activeMember, changePassword, currentUser, getToken, issueMemberPassword, login, revokeAccount, signIn, signOut } from './accounts.mjs';
+import { activeMember, changePassword, currentUser, emailMemberPassword, getToken, issueMemberPassword, login, revokeAccount, signIn, signOut } from './accounts.mjs';
+import { passwordMailAvailable } from './account-mail.mjs';
 import { beginOneDrive, handleAttachments, oneDriveCallback, storageStatus } from './attachments.mjs';
 import { deleteBudgetEntry, markBudgetPaid, readBudget, saveBudgetEntry, saveBudgetLimit } from './budget.mjs';
 import { calendarSubscriber, canExportCalendar, createCalendarSubscription, hasCalendarSubscription,
@@ -56,6 +57,7 @@ async function handleChecklist(req, token, taskId, itemId, previewMember) {
 function readWorkspace(user) {
   return { ...workspace(user, storageStatus()), ...(user.access.budget ? { budget: readBudget() } : {}),
     ...(user.access.polls ? { polls: readPolls(user) } : {}),
+    ...(user.role === 'admin' ? { passwordMailAvailable } : {}),
     calendarSubscribed: canExportCalendar(user) && hasCalendarSubscription(user.id) };
 }
 
@@ -68,15 +70,16 @@ function readComments(id, user) {
 function memberPreview(req, res, path, actor, token) {
   if (actor.role !== 'admin' || !actor.isFounder) fail(403, 'Pohled konkrétního člena může otevřít pouze zakladatel.');
   if (req.method !== 'GET') fail(405, 'Náhled člena je pouze pro čtení.');
-  const route = /^\/api\/member-preview\/([1-9]\d{0,14})\/(workspace|files|tasks\/([1-9]\d{0,14})\/(checklist|comments|attachments))$/.exec(path);
+  const route = /^\/api\/member-preview\/([1-9]\d{0,14})\/(workspace|files|tasks\/([1-9]\d{0,14})\/(checklist|comments|attachments)|teams\/([1-9]\d{0,14})\/attachments)$/.exec(path);
   if (!route) fail(404, 'Tento náhled není dostupný.');
   const member = activeMember(Number(route[1]));
   if (!member) fail(404, 'Aktivní člen už není dostupný.');
   if (route[2] === 'workspace') return readWorkspace(member);
   if (route[2] === 'files') return taskFiles(member);
+  if (route[5]) return handleAttachments(req, res, token, member, 'teams', Number(route[5]));
   const id = Number(route[3]);
   if (route[4] === 'checklist') return handleChecklist(req, token, id, 0, member);
-  if (route[4] === 'attachments') return handleAttachments(req, res, token, member, id);
+  if (route[4] === 'attachments') return handleAttachments(req, res, token, member, 'tasks', id);
   if (!taskAccess(id, member)) fail(404, 'Úkol není dostupný.');
   return readComments(id, member);
 }
@@ -107,6 +110,10 @@ export async function api(req, res, url) {
   if (user.mustChange) fail(403, 'Nejprve si změňte dočasné heslo.');
   if (path.startsWith('/api/member-preview/')) return memberPreview(req, res, path, user, token);
   if (path === '/api/workspace' && method === 'GET') return readWorkspace(user);
+  if (path === '/api/members/password-email' && method === 'POST') {
+    if (user.role !== 'admin') fail(403, 'Hesla může odesílat správce.');
+    return emailMemberPassword(token, user, await body(req));
+  }
   const pollRoute = /^\/api\/polls(?:\/([1-9]\d{0,14}))?$/.exec(path);
   if (pollRoute && (pollRoute[1] ? ['PUT', 'DELETE'].includes(method) : method === 'POST')) {
     if (!user.access.polls) fail(403, 'Tato role nemá přístup k anketám.');
@@ -160,8 +167,8 @@ export async function api(req, res, url) {
     if (user.role !== 'admin') fail(403, 'OneDrive může připojit správce.');
     return beginOneDrive(res, token);
   }
-  const attachmentRoute = /^\/api\/tasks\/([1-9]\d{0,14})\/attachments(?:\/([a-f0-9]{32}))?$/.exec(path);
-  if (attachmentRoute) return handleAttachments(req, res, token, user, Number(attachmentRoute[1]), attachmentRoute[2]);
+  const attachmentRoute = /^\/api\/(tasks|teams)\/([1-9]\d{0,14})\/attachments(?:\/([a-f0-9]{32}))?$/.exec(path);
+  if (attachmentRoute) return handleAttachments(req, res, token, user, attachmentRoute[1], Number(attachmentRoute[2]), attachmentRoute[3]);
   const checklistRoute = /^\/api\/tasks\/([1-9]\d{0,14})\/checklist(?:\/([1-9]\d{0,14}))?$/.exec(path);
   if (checklistRoute) return handleChecklist(req, token, Number(checklistRoute[1]), Number(checklistRoute[2] || 0));
   const commentRoute = /^\/api\/tasks\/([1-9]\d{0,14})\/comments\/([1-9]\d{0,14})$/.exec(path);
@@ -227,6 +234,9 @@ export async function api(req, res, url) {
     if (!allowed) fail(403, 'Tato role nemůže smazat tento záznam.');
     if (resource === 'tasks' && get('SELECT id FROM attachments WHERE taskId = ? LIMIT 1', id)) {
       fail(409, 'Před smazáním úkolu odstraňte jeho přílohy.');
+    }
+    if (resource === 'teams' && get('SELECT id FROM team_attachments WHERE teamId = ? LIMIT 1', id)) {
+      fail(409, 'Před smazáním skupiny odeberte její soubory.');
     }
     if (!run(`DELETE FROM ${resource} WHERE id = ?`, id).changes) fail(404, 'Záznam už neexistuje.');
     return { ok: true };

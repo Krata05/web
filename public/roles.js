@@ -26,7 +26,8 @@ function accessLevelFields(role) {
 const normalized = value => String(value ?? '').normalize('NFD').replace(/\p{M}/gu, '').toLocaleLowerCase('cs').trim();
 const calendarAccess = ['overview', 'calendar', 'showTaskDeadlines', 'showTaskSchedule', 'viewDirectTasks', 'viewTeamTasks'];
 const workAccess = [...calendarAccess, 'tasks', 'changeStatus', 'checklists', 'completeChecklist', 'comments', 'postComments', 'polls',
-  'files', 'fileOverview', 'downloadFiles', 'uploadFiles', 'removeOwnFiles'];
+  'files', 'fileOverview', 'downloadFiles', 'uploadFiles', 'removeOwnFiles',
+  'groupFiles', 'downloadGroupFiles', 'uploadGroupFiles', 'removeOwnGroupFiles'];
 export const rolePresets = {
   coordinator: { name: 'Koordinátor', color: 'indigo', taskScope: 'all', teamScope: 'all',
     enabled: [...workAccess, 'directory', 'createGroupTasks', 'editOwnGroupTasks', 'editTaskDates', 'editTaskPriority',

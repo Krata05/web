@@ -1,4 +1,4 @@
-import { avatar, budgetDirections, button, empty, esc, eventThemes, fileLink, fileSize, formatMoney,
+import { avatar, budgetDirections, button, editForm, empty, esc, eventThemes, fileLink, fileSize, formatMoney,
   icon, longDate, paymentStatuses, select, shortDate, today } from './ui.js';
 import { appPath } from './routes.js';
 
@@ -137,6 +137,8 @@ export function teamPage(data, admin, showTasks) {
         <div><h2>${esc(team.name)}</h2><span class="muted">Členové · ${members.length}</span></div></div>
         <p>${esc(team.description || 'Bez popisu')}</p><div class="team-members">${members.map(member => `<span>${avatar(member, 'avatar small')} ${esc(member.name)}</span>`).join('')}</div>
         <div class="card-actions">${showTasks ? button('Úkoly skupiny', 'team-tasks', 'checklist', 'quiet', `data-id="${team.id}"`) : ''}
+          ${data.user.access.groupFiles && (data.user.access.teamScope === 'all' || team.members.includes(data.user.id)) ?
+            button('Soubory skupiny', 'team-files', 'file', 'quiet', `data-id="${team.id}"`) : ''}
           ${admin || (data.user.access.createGroupTasks && data.taskCreationTeams.some(group => group.id === team.id)) ?
             button('Zadat úkol', 'new-task', 'plus', 'quiet', `data-team="${team.id}"`) : ''}
           ${team.canEdit || team.canEditMembers ? button('Upravit', 'edit-team', '', 'quiet', `data-id="${team.id}"`) : ''}
@@ -153,7 +155,9 @@ export function memberPage(data, user, admin, canPreviewMembers = false) {
           ${member.email ? `<span class="muted">${esc(member.email)}</span>` : ''}</li>`).join('')}</ul>` :
         empty('Žádní členové', '', 'users')}</section>`;
   }
-  return `<div class="section-intro"><p class="page-description">Seznam členů, přístupové role a přihlašovací účty.</p>${button('Přidat člena', 'new-member', 'plus', 'primary')}</div>
+  return `<div class="section-intro"><p class="page-description">Seznam členů, přístupové role a přihlašovací účty.</p>
+    <div class="card-actions">${button('Hromadně odeslat hesla', 'email-passwords', 'key', 'quiet')}
+      ${button('Přidat člena', 'new-member', 'plus', 'primary')}</div></div>
     <section class="panel">${!data.members.length ? empty('Žádní členové', 'Přidejte prvního člena.', 'users') : `
       <div class="table-wrap"><table><thead><tr><th>Jméno</th><th>E-mail</th><th>Role</th><th>Účet</th><th>Správa</th></tr></thead>
         <tbody>${data.members.map(member => {
@@ -178,6 +182,21 @@ export function memberPage(data, user, admin, canPreviewMembers = false) {
           ${canEditAccount && !member.email && member.id !== user.id ? '<small class="task-author">Pro založení účtu doplňte e-mail.</small>' : ''}</td>
         </tr>`;
         }).join('')}</tbody></table></div>`}</section>`;
+}
+
+export function passwordMailForm(members, selectedId, demo) {
+  const groups = [
+    { name: 'newAccounts', title: 'Založit přístup', list: members.filter(member => !member.hasAccount) },
+    { name: 'resetAccounts', title: 'Obnovit existující heslo', list: members.filter(member => member.hasAccount) }
+  ];
+  return editForm('password-mail', '', (demo ? '<p class="muted">Ukázka simuluje odeslání e-mailů.</p>' : '') +
+    groups.map(({ name, title, list }) => `<fieldset class="picks password-recipients"><legend>${title}</legend>
+      ${name === 'resetAccounts' ? '<p class="muted">Nové heslo odhlásí vybrané členy ze všech zařízení.</p>' : ''}
+      ${list.length ? `${button('Vybrat všechny', 'select-password-recipients', '', 'quiet', `data-recipient-group="${name}"`)}
+        <div class="pick-list">${list.map(member => `<label>
+          <input type="checkbox" name="${name}" value="${member.id}" ${member.id === selectedId ? 'checked' : ''}>
+          <span><strong>${esc(member.name)}</strong><small>${esc(member.email)}</small></span></label>`).join('')}</div>` :
+        '<p class="muted">Žádní členové k výběru.</p>'}</fieldset>`).join(''), 'Odeslat vybraným');
 }
 
 export function fileTable(taskFiles, query, canDownload) {

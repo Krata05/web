@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { openAsBlob } from 'node:fs';
-import { mkdtemp, rm, rmdir } from 'node:fs/promises';
+import { mkdtemp, open, rm, rmdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import { pipeline } from 'node:stream/promises';
@@ -8,17 +8,26 @@ import { backup, DatabaseSync } from 'node:sqlite';
 import { currentUser } from './accounts.mjs';
 import { demo, origin } from './config.mjs';
 import { all, db, get, run } from './database.mjs';
-import { bytes, fail } from './http.mjs';
+import { fail } from './http.mjs';
 import { demoFiles, oneDrive } from './onedrive.mjs';
-import { canContribute, field, taskAccess } from './workspace.mjs';
+import { canContribute, field, taskAccess, teamFileAccess } from './workspace.mjs';
 
 const storage = demo ? demoFiles() : oneDrive({
   origin,
   load: () => get('SELECT driveId, folderId, refresh FROM onedrive WHERE singleton = 1'),
   save: ({ driveId, folderId, refresh }) => run('INSERT OR REPLACE INTO onedrive VALUES (1, ?, ?, ?)', driveId, folderId, refresh),
-  hasFiles: () => Boolean(get('SELECT 1 FROM attachments LIMIT 1')) || uploads > 0
+  hasFiles: () => uploads > 0 || Boolean(get('SELECT 1 FROM attachments LIMIT 1') || get('SELECT 1 FROM team_attachments LIMIT 1'))
 });
-const maxFileSize = 10 * 1024 * 1024;
+const maxFileSize = 50 * 1024 * 1024;
+const attachmentScopes = {
+  tasks: { table: 'attachments', column: 'taskId', scopedAccess: taskAccess,
+    view: 'files', upload: 'uploadFiles', download: 'downloadFiles', removeOwn: 'removeOwnFiles', removeOther: 'removeOtherFiles',
+    unavailable: 'Úkol není dostupný.', changed: 'Přístup k úkolu se změnil.' },
+  teams: { table: 'team_attachments', column: 'teamId', scopedAccess: teamFileAccess,
+    view: 'groupFiles', upload: 'uploadGroupFiles', download: 'downloadGroupFiles',
+    removeOwn: 'removeOwnGroupFiles', removeOther: 'removeOtherGroupFiles',
+    unavailable: 'Skupina není dostupná.', changed: 'Přístup ke skupině se změnil.' }
+};
 let uploads = 0;
 const oauthFlows = new Map();
 const oauthCookie = 'maturak-onedrive';
@@ -84,59 +93,80 @@ function attachmentName(req) {
   }
 }
 
-export async function handleAttachments(req, res, token, user, taskId, fileId) {
-  const access = taskAccess(taskId, user);
-  if (!access) fail(404, 'Úkol není dostupný.');
-  if (!user.access.files) fail(403, 'Tato role nemá přístup k přílohám.');
+export async function handleAttachments(req, res, token, user, resource, id, fileId) {
+  const { table, column, scopedAccess, view, upload, download, removeOwn, removeOther, unavailable, changed } = attachmentScopes[resource];
+  const access = scopedAccess(id, user);
+  if (!access) fail(404, unavailable);
+  if (!user.access[view]) fail(403, 'Tato role nemá přístup k přílohám.');
   const canRemove = uploader => user.role === 'admin' ||
-    canContribute(user, access, uploader === user.id ? 'removeOwnFiles' : 'removeOtherFiles');
+    canContribute(user, access, uploader === user.id ? removeOwn : removeOther);
   if (!fileId && req.method === 'GET') {
-    return all('SELECT id, name, size, created, uploader FROM attachments WHERE taskId = ? ORDER BY created DESC', taskId)
+    return all(`SELECT id, name, size, created, uploader FROM ${table} WHERE ${column} = ? ORDER BY created DESC`, id)
       .map(({ uploader, ...row }) => ({ ...row, ownFile: uploader === user.id, canRemove: canRemove(uploader) }));
   }
   if (!fileId && req.method === 'POST') {
-    if (!canContribute(user, access, 'uploadFiles')) fail(403, 'Přílohy může přidat správce nebo řešitel s příslušným oprávněním.');
+    if (!canContribute(user, access, upload)) fail(403, 'Tato role nemůže nahrávat soubory sem.');
     if (!storage.connected()) fail(503, 'Správce musí nejdřív připojit OneDrive.');
     if (uploads >= 4) fail(429, 'Probíhá více nahrávání. Zkuste to za chvíli.');
     const name = attachmentName(req);
     const size = Number(req.headers['content-length']);
     if (!Number.isSafeInteger(size) || size < 1) fail(400, 'Vyberte soubor s nenulovou velikostí.');
-    if (size > maxFileSize) fail(413, 'Soubor může mít nejvýše 10 MB.');
-    const id = randomBytes(16).toString('hex');
-    const remoteName = `${id}-${name.replace(/[^\p{L}\p{N}. _()-]/gu, '_').slice(0, 100)}`;
+    if (size > maxFileSize) fail(413, 'Soubor může mít nejvýše 50 MB.');
+    const newId = randomBytes(16).toString('hex');
+    const remoteName = `${newId}-${name.replace(/[^\p{L}\p{N}. _()-]/gu, '_').slice(0, 100)}`;
     uploads++;
+    let scratch;
+    let path;
     try {
-      const content = await bytes(req, maxFileSize);
-      if (content.length !== size) fail(400, 'Nahrání souboru se přerušilo.');
+      scratch = await mkdtemp(resolve(tmpdir(), 'maturak-upload-'));
+      path = resolve(scratch, 'upload.bin');
+      const file = await open(path, 'wx', 0o600);
+      let received = 0;
+      try {
+        for await (const chunk of req) {
+          received += chunk.length;
+          if (received > size) fail(413, 'Nahraný soubor překročil očekávanou velikost.');
+          await file.writeFile(chunk);
+        }
+      } finally { await file.close(); }
+      if (received !== size) fail(400, 'Nahrání souboru se přerušilo.');
       const stillMayWrite = () => {
         const fresh = currentUser(token);
-        const access = fresh && !fresh.mustChange && taskAccess(taskId, fresh);
-        return fresh?.access.files && access && canContribute(fresh, access, 'uploadFiles');
+        const access = fresh && !fresh.mustChange && scopedAccess(id, fresh);
+        return fresh?.access[view] && access && canContribute(fresh, access, upload);
       };
-      if (!stillMayWrite()) fail(403, 'Přístup k úkolu se změnil.');
+      if (!stillMayWrite()) fail(403, changed);
       // Obsah patří na OneDrive, do SQLite ukládáme metadata přílohy.
-      const remote = await storage.upload(remoteName, content);
+      const remote = await storage.upload(remoteName, await openAsBlob(path));
       try {
-        if (!stillMayWrite()) fail(403, 'Přístup k úkolu se změnil.');
-        run('INSERT INTO attachments VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-          id, taskId, user.id, name, size, remote.driveId, remote.itemId, Date.now());
+        if (!stillMayWrite()) fail(403, changed);
+        run(`INSERT INTO ${table} (id, ${column}, uploader, name, size, driveId, itemId, created) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+          newId, id, user.id, name, size, remote.driveId, remote.itemId, Date.now());
       } catch (error) {
-        await storage.remove(remote).catch(() => console.error('Nepodařilo se vrátit nahrání přílohy.', id));
+        await storage.remove(remote).catch(() => console.error('Nepodařilo se vrátit nahrání přílohy.', newId));
         throw error;
       }
-      return { id };
-    } finally { uploads--; }
+      return { id: newId };
+    } finally {
+      uploads--;
+      if (scratch) {
+        try {
+          await rm(path, { force: true });
+          await rmdir(scratch);
+        } catch { console.error('Nepodařilo se uklidit dočasný nahrávaný soubor.'); }
+      }
+    }
   }
   if (fileId) {
-    const file = get('SELECT * FROM attachments WHERE id = ? AND taskId = ?', fileId, taskId);
+    const file = get(`SELECT * FROM ${table} WHERE id = ? AND ${column} = ?`, fileId, id);
     if (!file) fail(404, 'Příloha není dostupná.');
     if (req.method === 'GET') {
-      if (!user.access.downloadFiles) fail(403, 'Tato role nemůže stahovat přílohy.');
+      if (!user.access[download]) fail(403, 'Tato role nemůže stahovat přílohy.');
       const content = await storage.download(file);
       const fresh = currentUser(token);
-      if (!fresh?.access.files || !fresh.access.downloadFiles || fresh.mustChange || !taskAccess(taskId, fresh)) {
+      if (!fresh?.access[view] || !fresh.access[download] || fresh.mustChange || !scopedAccess(id, fresh)) {
         await content.cancel?.();
-        fail(403, 'Přístup k úkolu se změnil.');
+        fail(403, changed);
       }
       const filename = encodeURIComponent(file.name).replace(/['()*]/g, character => '%' + character.charCodeAt(0).toString(16));
       res.setHeader('Content-Type', 'application/octet-stream');
@@ -147,7 +177,7 @@ export async function handleAttachments(req, res, token, user, taskId, fileId) {
     if (req.method === 'DELETE') {
       if (!canRemove(file.uploader)) fail(403, 'Tato role nemůže odebrat tuto přílohu.');
       await storage.remove(file);
-      run('DELETE FROM attachments WHERE id = ?', fileId);
+      run(`DELETE FROM ${table} WHERE id = ? AND ${column} = ?`, fileId, id);
       return { ok: true };
     }
   }

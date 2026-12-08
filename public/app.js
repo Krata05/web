@@ -1,5 +1,6 @@
 import { request } from './api.js';
-import { budgetPage, budgetTable, calendar, eventSettingsPage, filePage, fileTable, filteredBudget, memberPage, storagePage, teamPage } from './pages.js';
+import { budgetPage, budgetTable, calendar, eventSettingsPage,
+  filePage, fileTable, filteredBudget, memberPage, passwordMailForm, storagePage, teamPage } from './pages.js';
 import { editPollForm, embeddedPoll, pollsPage } from './polls.js';
 import { accessLevels, roleList, roleMembers, rolePage, rolePermissions, rolePresets, rolePreview, roleSummary, selectedAccessLevel } from './roles.js';
 import { toggleRolePermissions, validRolePermissions } from './role-policy.js';
@@ -477,6 +478,7 @@ function confirmAction(title, message, label = 'Potvrdit') {
 }
 
 async function mayDiscardModal() {
+  if (modalType === 'password-mail-running') return false;
   const dirty = [...dialog.querySelectorAll('[data-form]')].some(form =>
     initialForms.has(form) && initialForms.get(form) !== formValues(form));
   return !dirty || await confirmAction('Zahodit změny?', 'V tomto okně máš neuložené změny.', 'Zahodit změny');
@@ -757,12 +759,8 @@ async function openTask(id, focusComment = false) {
       <fieldset id="checklist-controls" aria-label="Položky checklistu" data-id="${id}"><p class="muted">Načítám checklist…</p></fieldset>
       <p class="form-error" id="checklist-error" aria-live="polite"></p>
     </section>` : ''}
-    ${files ? `<section class="attachments"><h3>${icon('file')} Přílohy</h3><div id="task-attachments"><p class="muted">Načítám přílohy…</p></div>
-      ${contributes && uploadFiles ? (data.storage.connected ? `<form data-form="attachment" data-id="${id}">
-        <label class="field"><span>Vyber soubor (max. 10 MB)</span><input type="file" name="file" required></label>
-        <p class="form-error" aria-live="polite"></p><button class="button quiet" type="submit">${icon('plus')} Nahrát přílohu</button>
-      </form>` : `<p class="muted">Nahrávání se zpřístupní po připojení OneDrivu.</p>
-        ${isAdmin() ? button('Přejít do úložiště', 'go-to-storage', 'file', 'quiet') : ''}`) : ''}
+    ${files ? `<section class="attachments"><h3>${icon('file')} Přílohy</h3><div id="attachment-results"><p class="muted">Načítám přílohy…</p></div>
+      ${contributes && uploadFiles ? uploadAttachmentForm('tasks', id) : ''}
     </section>` : ''}
     ${comments ? `<section class="comments"><h3>${icon('message')} Komentáře</h3><div id="task-comments"><p class="muted">Načítám komentáře…</p></div>
       ${contributes && postComments ? `<form data-form="comment" data-id="${id}">${textarea('body', 'Nový komentář', '', 3000, 'required')}
@@ -890,20 +888,49 @@ async function updateChecklist(controls, method, itemId, payload) {
   } finally { controls.disabled = false; }
 }
 
-async function listAttachments(id) {
-  const container = dialog.querySelector('#task-attachments');
+function uploadAttachmentForm(resource, id) {
+  if (!data.storage.connected) return `<p class="muted">Nahrávání se zpřístupní po připojení OneDrivu.</p>
+    ${isAdmin() ? button('Přejít do úložiště', 'go-to-storage', 'file', 'quiet') : ''}`;
+  return `<form data-form="attachment" data-id="${id}" data-resource="${resource}">
+    <label class="field"><span>Vyber soubor (max. ${fileSize(data.storage.maxBytes)})</span><input type="file" name="file" required></label>
+    <p class="form-error" aria-live="polite"></p><button class="button quiet" type="submit">${icon('plus')} Nahrát soubor</button>
+  </form>`;
+}
+
+function teamFilesVisible(team) {
+  return team && user.access.groupFiles && (user.access.teamScope === 'all' || team.members.includes(user.id));
+}
+
+async function openTeamFiles(id) {
+  const team = item('teams', id);
+  if (!teamFilesVisible(team)) { notify('Soubory skupiny nejsou dostupné.'); return; }
+  const mayUpload = user.access.uploadGroupFiles && (isAdmin() || team.members.includes(user.id));
+  modal(`Soubory skupiny · ${esc(team.name)}`, `<div id="attachment-results"><p class="muted">Načítám soubory…</p></div>
+    ${mayUpload ? uploadAttachmentForm('teams', id) : ''}`, `team-files-${id}`);
+  await listAttachments(id, 'teams');
+}
+
+async function listAttachments(id, resource = 'tasks') {
+  const container = dialog.querySelector('#attachment-results');
   if (!container) return;
   try {
-    const files = await api(`/tasks/${id}/attachments`);
+    const files = await api(`/${resource}/${id}/attachments`);
     if (!container.isConnected) return;
-    const task = item('tasks', id);
-    if (task) updateTaskDeletion(task, files.length > 0);
-    updateTaskCounter(id, 'attachmentCount', files.length);
+    const record = item(resource, id);
+    const group = resource === 'teams';
+    const download = group ? user.access.downloadGroupFiles : user.access.downloadFiles;
+    const contributes = group ? record?.members.includes(user.id) : record?.assignedToMe;
+    const own = group ? 'removeOwnGroupFiles' : 'removeOwnFiles';
+    const other = group ? 'removeOtherGroupFiles' : 'removeOtherFiles';
+    if (!group && record) {
+      updateTaskDeletion(record, files.length > 0);
+      updateTaskCounter(id, 'attachmentCount', files.length);
+    }
     container.innerHTML = files.length ? `<ul class="attachment-list">${files.map(file =>
-      `<li>${fileLink(id, file, user.access.downloadFiles && !rolePreviewState)}<span class="muted">${fileSize(file.size)}</span>
-        ${(rolePreviewState ? isAdmin() || (task?.assignedToMe && user.access[file.ownFile ? 'removeOwnFiles' : 'removeOtherFiles']) : file.canRemove) ?
-          button('Odebrat', 'remove-attachment', '', 'danger', `data-id="${id}" data-file="${file.id}"`) : ''}</li>`).join('')}</ul>` :
-      '<p class="muted">Zatím bez příloh.</p>';
+      `<li>${fileLink(id, file, download && !rolePreviewState, resource)}<span class="muted">${fileSize(file.size)}</span>
+        ${(rolePreviewState ? isAdmin() || (contributes && user.access[file.ownFile ? own : other]) : file.canRemove) ?
+          button('Odebrat', 'remove-attachment', '', 'danger', `data-id="${id}" data-file="${file.id}" data-resource="${resource}"`) : ''}</li>`).join('')}</ul>` :
+      '<p class="muted">Zatím bez souborů.</p>';
   } catch (error) {
     if (container.isConnected) container.textContent = error.message;
   }
@@ -914,7 +941,53 @@ function prepareAccount(member) {
   modal(action, editForm(member.hasAccount ? 'reset-account' : 'account', member.id, `<p>${esc(member.name)} · ${esc(member.email)}</p><p class="muted">${member.hasAccount ?
     'Vygeneruje se nové dočasné heslo a člen bude odhlášen ze všech zařízení.' :
     'Vygeneruje se dočasné heslo, které si člen při prvním přihlášení změní.'}</p>
+    ${member.active && data.passwordMailAvailable ? button('Poslat dočasné heslo e-mailem', 'email-passwords', 'key', 'quiet',
+      `data-id="${member.id}"`) : ''}
     ${member.active ? '' : '<p class="muted">Člena aktivujte, až mu budete chtít znovu povolit přihlášení.</p>'}`, action));
+}
+
+async function openPasswordMail(id) {
+  if (!isAdmin() || rolePreviewState) return;
+  await pullWorkspace();
+  if (!isAdmin()) return;
+  if (!data.passwordMailAvailable) {
+    modal('Hromadné odeslání hesel', '<p>Na hostingu zatím chybí nastavení odesílatele a SMTP serveru.</p>');
+    return;
+  }
+  const eligible = data.members.filter(member => member.active && member.email && !member.isFounder && member.id !== user.id);
+  modal('Hromadné odeslání hesel', passwordMailForm(eligible, id, demo), 'password-mail');
+}
+
+async function sendPasswordMail(fields) {
+  const targets = [
+    ...fields.getAll('newAccounts').map(id => ({ member: item('members', Number(id)), mode: 'create' })),
+    ...fields.getAll('resetAccounts').map(id => ({ member: item('members', Number(id)), mode: 'reset' }))
+  ];
+  if (!targets.length || targets.some(({ member }) => !member?.email)) throw new Error('Vyber alespoň jednoho člena s e-mailem.');
+  const resets = targets.filter(({ mode }) => mode === 'reset').length;
+  const detail = `Vybraných příjemců: ${targets.length}. Každý dostane vlastní dočasné heslo.` +
+    (resets ? ` Obnova hesla odhlásí členy s existujícím účtem (${resets}).` : '');
+  if (!await confirmAction(demo ? 'Simulovat odeslání?' : 'Odeslat přihlašovací údaje?', detail, demo ? 'Simulovat' : 'Odeslat e-maily')) return;
+  modal('Odesílání hesel', '<p id="password-mail-progress" role="status"></p>', 'password-mail-running');
+  const progress = dialog.querySelector('#password-mail-progress');
+  const results = [];
+  for (const { member, mode } of targets) {
+    if (!progress.isConnected) break;
+    progress.textContent = `Zpracováno ${results.length} z ${targets.length}. Odesílám pro ${member.name}…`;
+    try {
+      await api('/members/password-email', 'POST', { id: member.id, email: member.email, mode });
+      results.push({ member, status: demo ? 'Simulováno' : 'Předáno poštovnímu serveru' });
+    } catch (error) {
+      results.push({ member, status: error.message, failed: true });
+    }
+  }
+  if (!progress.isConnected) return;
+  const sent = results.filter(result => !result.failed).length;
+  modal('Výsledek odeslání', `<p><strong>${demo ? 'Simulováno' : 'Předáno poštovnímu serveru'}: ${sent} z ${targets.length}.</strong></p>
+    <ul class="password-mail-results">${results.map(({ member, status, failed }) =>
+      `<li><strong>${esc(member.name)}</strong><span class="${failed ? 'form-error' : 'muted'}">${esc(status)}</span></li>`).join('')}</ul>
+    <div class="form-actions">${button('Hotovo', 'close', 'check', 'primary')}</div>`);
+  await refreshWorkspace();
 }
 
 async function refreshWorkspace() {
@@ -950,6 +1023,11 @@ async function refreshInBackground() {
     }
     const openTask = taskId && item('tasks', taskId);
     if (openTask && modalType === `task-${taskId}`) updateTaskDeletion(openTask, openTask.hasAttachments);
+    const teamFilesId = Number(/^team-files-(\d+)$/.exec(modalType)?.[1]);
+    if (dialog.open && teamFilesId && !teamFilesVisible(item('teams', teamFilesId))) {
+      dialog.close();
+      notify('Soubory této skupiny už nejsou dostupné.');
+    }
     if (dialog.open && modalType === 'budget' && !user.access.budget) {
       dialog.close();
       notify('Oprávnění k úpravě rozpočtu se změnilo.');
@@ -1396,13 +1474,27 @@ document.addEventListener('click', async event => {
       }
       case 'remove-attachment': {
         if (!await mayDiscardModal()) break;
+        const resource = target.dataset.resource;
         modal('Odebrat přílohu?', editForm('remove-attachment', id,
           `<input type="hidden" name="attachment" value="${target.dataset.file}">
-          <p>Soubor se odstraní z úkolu i z úložiště.</p>`, 'Odebrat přílohu'));
+          <input type="hidden" name="resource" value="${resource}">
+          <p>Soubor se odstraní ${resource === 'teams' ? 'ze skupiny' : 'z úkolu'} i z úložiště.</p>`, 'Odebrat přílohu'));
         break;
       }
+      case 'team-files':
+        await pullWorkspace();
+        await openTeamFiles(id);
+        break;
       case 'team-tasks': if (await choosePage('tasks')) { groupFilter = item('teams', id) ? String(id) : ''; render(); } break;
       case 'prepare-account': prepareAccount(item('members', id)); break;
+      case 'email-passwords': await openPasswordMail(id); break;
+      case 'select-password-recipients': {
+        const checkboxes = [...target.closest('fieldset').querySelectorAll('input[type="checkbox"]')];
+        const selected = checkboxes.every(checkbox => checkbox.checked);
+        for (const checkbox of checkboxes) checkbox.checked = !selected;
+        target.textContent = selected ? 'Vybrat všechny' : 'Zrušit výběr';
+        break;
+      }
       case 'revoke-account': {
         const member = item('members', id);
         modal('Zrušit přihlašovací účet?', editForm('revoke-account', id,
@@ -1619,6 +1711,7 @@ document.addEventListener('submit', async event => {
   errorBox.textContent = '';
   try {
     if (type === 'login') { await api('/login', 'POST', payload); await load(); return; }
+    if (type === 'password-mail') { await sendPasswordMail(fields); return; }
     if (type === 'google-form') {
       if (id) payload.version = Number(payload.version);
       await api(id ? `/polls/${id}` : '/polls', id ? 'PUT' : 'POST', payload);
@@ -1651,19 +1744,21 @@ document.addEventListener('submit', async event => {
       return;
     }
     if (type === 'attachment') {
+      const { resource } = form.dataset;
       if (!payload.file.size) throw new Error('Vyber soubor s nenulovou velikostí.');
-      if (payload.file.size > data.storage.maxBytes) throw new Error('Soubor může mít nejvýše 10 MB.');
-      await api(`/tasks/${id}/attachments`, 'POST', payload.file);
+      if (payload.file.size > data.storage.maxBytes) throw new Error(`Soubor může mít nejvýše ${fileSize(data.storage.maxBytes)}.`);
+      await api(`/${resource}/${id}/attachments`, 'POST', payload.file);
       form.reset();
-      if (modalType === `task-${id}`) await listAttachments(Number(id));
+      if (form.isConnected && dialog.open) await listAttachments(Number(id), resource);
       if (page === 'files') await refreshWorkspace();
       notify('Příloha byla nahraná.');
       return;
     }
     if (type === 'remove-attachment') {
-      await api(`/tasks/${id}/attachments/${payload.attachment}`, 'DELETE');
+      await api(`/${payload.resource}/${id}/attachments/${payload.attachment}`, 'DELETE');
       if (page === 'files') await refreshWorkspace();
-      await openTask(Number(id));
+      if (payload.resource === 'teams') await openTeamFiles(Number(id));
+      else await openTask(Number(id));
       notify('Příloha byla odebraná.');
       return;
     }

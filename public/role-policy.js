@@ -7,17 +7,19 @@ const dependencies = {
   editChecklist: ['checklists'], deleteChecklist: ['checklists'], comments: ['tasks'], postComments: ['comments'],
   files: ['tasks'], fileOverview: ['files'], downloadFiles: ['files'], uploadFiles: ['files'],
   removeOwnFiles: ['files'], removeOtherFiles: ['files'],
+  downloadGroupFiles: ['groupFiles'], uploadGroupFiles: ['groupFiles'],
+  removeOwnGroupFiles: ['groupFiles'], removeOtherGroupFiles: ['groupFiles'],
   createBudget: ['budget'], editBudget: ['budget'], deleteBudget: ['budget'], setBudgetLimit: ['budget'],
   createPolls: ['polls'], managePolls: ['polls'],
   editGroupMembers: ['directory']
 };
-const groupRights = ['createGroups', 'editGroups', 'editGroupMembers', 'deleteGroups'];
+const groupRights = ['createGroups', 'editGroups', 'editGroupMembers', 'deleteGroups', 'groupFiles'];
 
 export function validRolePermissions(role) {
   const result = { ...role };
   const enabled = key => Boolean(result[key]) && (dependencies[key] || []).every(enabled);
-  for (const key of Object.keys(dependencies)) if (!enabled(key)) result[key] = 0;
   if (result.teamScope === 'none') for (const key of groupRights) result[key] = 0;
+  for (const key of Object.keys(dependencies)) if (!enabled(key)) result[key] = 0;
   return result;
 }
 

@@ -1,5 +1,6 @@
 import { createHash, randomBytes, scrypt, scryptSync, timingSafeEqual } from 'node:crypto';
 import { promisify } from 'node:util';
+import { passwordMailAvailable, sendTemporaryPassword } from './account-mail.mjs';
 import { origin } from './config.mjs';
 import { get, run, transaction } from './database.mjs';
 import { fail } from './http.mjs';
@@ -88,9 +89,12 @@ function withAccess(user) {
   return access ? { ...user, access } : null;
 }
 
-export function setTemporaryPassword(id, hash) {
+export function setTemporaryPassword(id, hash, expected) {
   transaction(() => {
-    const updated = run('UPDATE members SET password = ?, must_change = 1 WHERE id = ? AND deleted_at IS NULL', hash, id);
+    const updated = expected ? run(`UPDATE members SET password = ?, must_change = 1
+      WHERE id = ? AND deleted_at IS NULL AND active = 1 AND email = ? AND password IS ?`, hash, id, expected.email, expected.password) :
+      run('UPDATE members SET password = ?, must_change = 1 WHERE id = ? AND deleted_at IS NULL', hash, id);
+    if (expected && !updated.changes) fail(409, 'E-mail byl předán, ale účet se mezitím změnil. Zkontroluj člena a pošli nové údaje.');
     if (!updated.changes) fail(404, 'Člen už neexistuje.');
     run('DELETE FROM sessions WHERE member_id = ?', id);
     run('DELETE FROM calendar_subscriptions WHERE member_id = ?', id);
@@ -153,4 +157,31 @@ export async function issueMemberPassword(token, user, id, method, data) {
   setTemporaryPassword(id, hash);
   attempts.delete(member.email);
   return { email: member.email, password };
+}
+
+const pendingPasswordEmails = new Set();
+export async function emailMemberPassword(token, user, { id, email, mode }) {
+  if (!passwordMailAvailable) fail(503, 'Na serveru zatím chybí nastavení odesílání e-mailů.');
+  if (!Number.isSafeInteger(id) || id < 1 || typeof email !== 'string' || !['create', 'reset'].includes(mode)) {
+    fail(400, 'Vyber člena a způsob předání hesla.');
+  }
+  if (id === user.id) fail(400, 'Vlastní heslo změníš v nabídce Můj účet.');
+  if (pendingPasswordEmails.has(id) || pendingPasswordEmails.size >= 3) fail(429, 'Právě se odesílají jiné údaje. Zkus to znovu.');
+  pendingPasswordEmails.add(id);
+  try {
+    const password = randomPassword();
+    const hash = await passwordHash(password);
+    const admin = currentUser(token);
+    if (!admin || admin.mustChange) fail(401, 'Přihlaste se.');
+    if (admin.role !== 'admin') fail(403, 'Hesla může odesílat správce.');
+    protectFounderAccount(id, admin);
+    const member = get('SELECT email, password FROM members WHERE id = ? AND active = 1 AND deleted_at IS NULL', id);
+    if (!member) fail(404, 'Aktivní člen už není dostupný.');
+    if (!member.email || member.email !== email) fail(409, 'E-mail se změnil. Znovu vyber příjemce.');
+    if (Boolean(member.password) !== (mode === 'reset')) fail(409, 'Stav účtu se změnil. Znovu vyber způsob předání.');
+    await sendTemporaryPassword(member.email, password);
+    setTemporaryPassword(id, hash, member);
+    attempts.delete(member.email);
+    return { id };
+  } finally { pendingPasswordEmails.delete(id); }
 }

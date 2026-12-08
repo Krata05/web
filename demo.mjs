@@ -13,6 +13,9 @@ export function seedDemo() {
   const jakub = add('Jakub Černý');
   const nela = add('Nela Procházková');
   const filip = add('Filip Veselý');
+  run('UPDATE members SET email = ? WHERE id = ?', 'adam@example.test', adam);
+  run('UPDATE members SET email = ? WHERE id = ?', 'ema@example.test', ema);
+  run('UPDATE members SET email = ? WHERE id = ?', 'nela@example.test', nela);
   const teams = [
     saveTeam({ name: 'Program', description: 'Moderování, vystoupení a harmonogram večera.', color: 'violet', members: [admin, adam, ema] }).id,
     saveTeam({ name: 'Výzdoba', description: 'Výzdoba sálu, fotokoutek a příprava stolů.', color: 'mint',

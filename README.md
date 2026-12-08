@@ -14,6 +14,7 @@ V **Skupiny → Upravit** může správce jednotlivým členům povolit **Může
 | `api.mjs`, `http.mjs` | Adresy API, kontrola požadavků a předávání chyb. |
 | `database.mjs` | Tabulky SQLite a doplnění nových sloupců do stávající databáze. |
 | `accounts.mjs` | Přihlášení, relace a změny hesel. |
+| `account-mail.mjs` | Předávání dočasných hesel přes poštovní server. |
 | `workspace.mjs` | Členové, role, skupiny, úkoly a jejich oprávnění. |
 | `budget.mjs` | Položky rozpočtu, limit výdajů a ukládání částek v haléřích. |
 | `calendar.mjs` | Export iCalendar a soukromé odkazy pro odběr kalendáře. |
@@ -53,6 +54,12 @@ node server.mjs --reset-password spravce@example.cz
 ```
 
 Příkaz musí používat stejnou cestu `MATURAK_DB` jako běžící aplikace. Vypíše dočasné heslo pro přihlášení.
+
+### Odesílání dočasných hesel e-mailem
+
+V **Členové → Hromadně odeslat hesla** vyber aktivní členy s vyplněnou adresou. Každý dostane vlastní e-mail. Obnova hesla existujícího účtu odhlásí člena. Nové heslo se nastaví po potvrzení zprávy poštovním serverem. Výsledek hlásí předání zprávy, skutečné doručení ověřuje až poštovní služba.
+
+V nastavení prostředí produkčního webu nastav `MATURAK_SMTP_HOST` na hostname SMTP serveru účtu a `MATURAK_MAIL_FROM` na povolenou adresu odesílatele. Aplikace používá příkaz `curl` a SMTP přes TLS na portu 465. Na alwaysdata využívá odesílání z hostované aplikace bez přihlašovacích údajů k poště. Ukázkový režim již nastavení má a odeslání simuluje. [Nastavení e-mailu na alwaysdata](https://help.alwaysdata.com/en/docs/emails/use-an-email-address/)
 
 Volba **Smazat člena** odstraní člena z adresáře, skupin a přiřazení úkolů. Zruší také jeho účet a aktivní přihlášení. Úkoly, komentáře a přílohy zůstanou v historii s původním autorstvím.
 

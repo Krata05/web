@@ -43,6 +43,11 @@ export const rolePermissionSections = [
     createGroups: 'Zakládat skupiny', editGroups: 'Měnit název, popis a barvu skupiny',
     editGroupMembers: 'Přidávat a odebírat členy skupiny', deleteGroups: 'Mazat skupiny'
   }, hint: 'Při omezeném rozsahu lze měnit vlastní skupiny. Úprava členství vyžaduje také adresář. Zadavatele úkolů ve skupině nastavuje správce.' },
+  { title: 'Soubory skupin', fields: {
+    groupFiles: 'Zobrazovat soubory skupin', downloadGroupFiles: 'Stahovat soubory skupin',
+    uploadGroupFiles: 'Nahrávat soubory do vlastních skupin', removeOwnGroupFiles: 'Odebírat své soubory ve vlastních skupinách',
+    removeOtherGroupFiles: 'Odebírat soubory ostatních ve vlastních skupinách'
+  }, hint: 'Při omezeném rozsahu jsou soubory dostupné členům dané skupiny. Rozsah Všechny skupiny zpřístupní soubory všech skupin.' },
   { title: 'Rozpočet', fields: {
     budget: 'Zobrazovat rozpočet', createBudget: 'Přidávat položky', editBudget: 'Upravovat položky',
     deleteBudget: 'Mazat položky', setBudgetLimit: 'Nastavovat limit výdajů'
@@ -108,9 +113,9 @@ export function fileSize(bytes) {
   return `${sizes.format(bytes / (1024 * 1024))} MB`;
 }
 
-export function fileLink(taskId, file, canDownload) {
+export function fileLink(parentId, file, canDownload, resource = 'tasks') {
   const label = `${icon('file')}<span>${esc(file.name)}</span>`;
-  return canDownload ? `<a href="/api/tasks/${taskId}/attachments/${file.id}" download>${label}</a>` :
+  return canDownload ? `<a href="/api/${resource}/${parentId}/attachments/${file.id}" download>${label}</a>` :
     `<span class="file-label">${label}</span>`;
 }
 

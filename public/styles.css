@@ -522,3 +522,9 @@ td > .checklist-summary:empty { display: none; }
 .google-form-header { display: flex; align-items: center; gap: .55rem 1rem; flex-wrap: wrap; margin-bottom: .75rem; }
 .google-form-header p { margin: 0; }
 .google-form-frame { display: block; width: 100%; height: 66dvh; border: 1px solid var(--line); border-radius: .6rem; }
+
+.password-recipients .pick-list > label { align-items: flex-start; }
+.password-recipients small { display: block; color: var(--muted); overflow-wrap: anywhere; }
+.password-mail-results { padding-inline-start: 1.2rem; }
+.password-mail-results li + li { margin-top: .5rem; }
+.password-mail-results span { display: block; }

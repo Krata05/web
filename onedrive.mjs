@@ -160,10 +160,13 @@ export function demoFiles() {
   return {
     configured: false,
     connected: () => true,
-    async upload(name, bytes) {
-      if (used + bytes.length > 32 * 1024 * 1024) throw storageError(413, 'Ukázka dosáhla limitu velikosti příloh.');
+    async upload(name, content) {
+      const size = content.size;
+      if (used + size > 64 * 1024 * 1024) throw storageError(413, 'Ukázka dosáhla limitu velikosti příloh.');
+      used += size;
+      let bytes;
+      try { bytes = Buffer.from(await content.arrayBuffer()); } catch (error) { used -= size; throw error; }
       files.set(name, bytes);
-      used += bytes.length;
       return { driveId: 'demo', itemId: name };
     },
     async download(file) {
